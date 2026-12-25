@@ -1,9 +1,10 @@
 """Runs the real app against a practice window and a fake AI on this PC.
 
-Uses a temporary settings folder. Takes about 20 seconds; leave the mouse and keyboard
+Uses a temporary settings folder. Takes about 20 seconds and moves the mouse; leave the mouse and keyboard
 alone meanwhile. Keys are only sent while the practice window is in front.
 Run: .venv/Scripts/python.exe -m tests.live_check
 """
+import ctypes
 import json
 import os
 import subprocess
@@ -11,7 +12,11 @@ import sys
 import tempfile
 import threading
 import time
+from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import win32api
+import win32gui
 
 TARGET = r'''
 import sys
@@ -35,6 +40,12 @@ bus.sig.connect(run)
 import threading; threading.Thread(target=commands, daemon=True).start()
 e.show(); app.exec()
 '''
+
+
+class GUIThreadInfo(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD), ("hwndActive", wintypes.HWND),
+                ("hwndFocus", wintypes.HWND), ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+                ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND), ("rcCaret", wintypes.RECT)]
 
 
 class FakeAI(BaseHTTPRequestHandler):
@@ -88,14 +99,28 @@ def main():
         return eval(text), int(hwnd)
 
     def focus(proc):
+        """Clicks the title bar, because Windows lets a click activate a window but often refuses a script."""
         _, hwnd = tell(proc, "front")
-        for _ in range(10):
-            if winapi.foreground_window() == hwnd:
+        for _ in range(6):
+            if winapi.foreground_window() == hwnd and has_keyboard(hwnd):
+                pump(0.05)
+                return
+            home = win32api.GetCursorPos()
+            left, top, right, _bottom = win32gui.GetWindowRect(hwnd)
+            x, y = (left + right) // 2, (top + win32gui.ClientToScreen(hwnd, (0, 0))[1]) // 2
+            if win32gui.GetAncestor(win32gui.WindowFromPoint((x, y)), 2) == hwnd:
+                win32api.SetCursorPos((x, y))
+                win32api.mouse_event(2, 0, 0); win32api.mouse_event(4, 0, 0)
                 pump(0.1)
-                return True
-            winapi.user32.SwitchToThisWindow(hwnd, True)
-            pump(0.15)
-        raise SystemExit("Could not bring the practice window to the front, so nothing was tested.")
+                win32api.SetCursorPos(home)
+            pump(0.5)  # Longer than a double-click, which would maximize the window
+        raise SystemExit("Could not activate the practice window, so the check stopped.")
+
+    def has_keyboard(hwnd):
+        info = GUIThreadInfo(cbSize=ctypes.sizeof(GUIThreadInfo))
+        thread = winapi.user32.GetWindowThreadProcessId(hwnd, None)
+        winapi.user32.GetGUIThreadInfo(thread, ctypes.byref(info))
+        return info.hwndFocus == hwnd
 
     def check(name, ok, detail=""):
         results.append(ok)
@@ -106,7 +131,7 @@ def main():
         pump(wait)
 
     def message():
-        return app.undo_toast.lbl_status.text() if app.undo_toast.isVisible() else ""
+        return app.popup.message
 
     one, two = start("Practice one"), start("Practice two")
     original_clipboard = winapi.clipboard_snapshot()
@@ -125,12 +150,58 @@ def main():
         text = tell(one, "read")[0]
         check("Undo brings the original back", text == "hello wrld", text)
 
+        tell(one, "set retry me"); focus(one); polish(1.2)
+        app._show_changes(); pump(0.2)
+        check("Changes card opens without taking focus",
+              app.diff_card.isVisible() and not winapi.is_own_window(winapi.foreground_window()))
+        calls = FakeAI.calls
+        app.popup.sig_retry.emit(); pump(1.5)
+        text = tell(one, "read")[0]
+        check("Retry replaces the first result", text == "AI(retry me)" and FakeAI.calls == calls + 1, (text, message()))
+        tell(one, "set by button"); focus(one)
+        app.popup.show_button(app.popup._anchor, 5); app.popup._expand(); pump(0.1)
+        app.popup._hidden_until_hover[0].click(); pump(0.05)
+        working = app.popup.message; pump(1.0)
+        text = tell(one, "read")[0]
+        check("Shorten button works", (working, message(), text) == ("Shortening", "Shortened", "AI(by button)"), (working, message(), text))
+
+        # Real mouse: drag over text, click the button, then drag the window by its title bar
+        mouse_home = win32api.GetCursorPos()
+
+        def drag(x1, y1, x2, y2):
+            win32api.SetCursorPos((x1, y1)); pump(0.15)
+            win32api.mouse_event(2, 0, 0); pump(0.05)
+            for i in range(1, 9):
+                win32api.SetCursorPos((x1 + (x2 - x1) * i // 8, y1 + (y2 - y1) * i // 8)); pump(0.02)
+            win32api.mouse_event(4, 0, 0); pump(0.35)
+
+        app.popup.dismiss()
+        _, hwnd = tell(one, "set drag over these words"); tell(one, "none"); focus(one)
+        scale = winapi.user32.GetDpiForWindow(hwnd) / 96
+        left, top = win32gui.ClientToScreen(hwnd, (0, 0))
+        y = top + int(14 * scale)
+        drag(left + int(8 * scale), y, left + int(130 * scale), y)
+        rect = win32gui.GetWindowRect(int(app.popup.winId()))
+        check("Highlighting with the mouse shows the button near it", app.popup.state == "button"
+              and abs(rect[0] - win32api.GetCursorPos()[0]) < 60 * scale, (app.popup.state, rect))
+        win32api.SetCursorPos((rect[0] + int(30 * scale), rect[1] + int(30 * scale))); pump(0.05)
+        win32api.mouse_event(2, 0, 0); pump(0.03); win32api.mouse_event(4, 0, 0); pump(1.2)
+        text = tell(one, "read")[0]
+        check("Clicking the button polishes the highlighted part", text.startswith("AI(") or " AI(" in text, (text, message()))
+        app.popup.dismiss(); focus(one)
+        frame = win32gui.GetWindowRect(hwnd)
+        x, y = (frame[0] + frame[2]) // 2, top - int(14 * scale)
+        drag(x, y, x + int(60 * scale), y)
+        check("Dragging a window shows nothing", app.popup.state == "hidden"
+              and win32gui.GetWindowRect(hwnd)[0] != frame[0], app.popup.state)
+        win32api.SetCursorPos(mouse_home)
+
         FakeAI.delay = 0.8
         tell(one, "set first"); tell(two, "set second"); focus(one)
         app.trigger_polish(); pump(0.1); focus(two); pump(1.5)
         texts = tell(one, "read")[0], tell(two, "read")[0]
         check("Switching windows pastes nothing", texts == ("first", "second"), texts)
-        check("Switching windows offers the result", "moved away" in message() and app.undo_toast.btn_copy.isVisible(), message())
+        check("Switching windows offers the result", "nothing was pasted" in message(), message())
 
         focus(one); tell(one, "set same window"); app.trigger_polish(); pump(0.1)
         tell(one, "none"); pump(1.8)

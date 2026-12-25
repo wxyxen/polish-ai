@@ -12,8 +12,15 @@ from PyQt6.QtGui import QFont, QCursor
 
 from polish_ai.config import TONE_PRESETS, DEFAULT_SYSTEM_PROMPT
 from polish_ai.api_client import APIClient, DEFAULT_POPULAR_MODELS
-from polish_ai.ui.theme import DARK_THEME_QSS
-from polish_ai.ui.tray_icon import create_app_icon
+from polish_ai.ui.icons import app_icon
+from polish_ai.ui.theme import theme, window_qss
+
+
+def set_tone(label: QLabel, tone: str):
+    """Colours a status line: ok, muted or error."""
+    label.setProperty("tone", tone)
+    label.style().unpolish(label)
+    label.style().polish(label)
 
 class FetchModelsWorker(QThread):
     sig_done = pyqtSignal(bool, str, list)
@@ -59,11 +66,12 @@ class SettingsWindow(QDialog):
         self._fetch_worker: Optional[FetchModelsWorker] = None
         self._sandbox_worker: Optional[SandboxWorker] = None
 
-        self.setWindowTitle("Polish AI - Settings")
-        self.setWindowIcon(create_app_icon(32))
+        self.setWindowTitle("Polish AI")
+        self.setWindowIcon(app_icon())
         self.resize(740, 700)
         self.setMinimumSize(600, 500)
-        self.setStyleSheet(DARK_THEME_QSS)
+        self.setStyleSheet(window_qss())
+        theme.changed.connect(lambda: self.setStyleSheet(window_qss()))
 
         self._setup_ui()
         self.load_values_from_config()
@@ -88,9 +96,9 @@ class SettingsWindow(QDialog):
         header_text_layout = QVBoxLayout()
         header_text_layout.setSpacing(2)
         
-        lbl_title = QLabel("Polish AI Settings")
+        lbl_title = QLabel("Settings")
         lbl_title.setObjectName("titleLabel")
-        lbl_subtitle = QLabel("Instant writing polisher anywhere in Windows")
+        lbl_subtitle = QLabel("Polish AI")
         lbl_subtitle.setObjectName("subtitleLabel")
         
         header_text_layout.addWidget(lbl_title)
@@ -98,17 +106,9 @@ class SettingsWindow(QDialog):
         header_layout.addLayout(header_text_layout)
         header_layout.addStretch()
 
-        self.lbl_active_model_badge = QLabel("Model: Loading...")
-        self.lbl_active_model_badge.setStyleSheet("""
-            background-color: #27272A;
-            color: #818CF8;
-            border: 1px solid #4F46E5;
-            border-radius: 12px;
-            padding: 5px 14px;
-            font-size: 11px;
-            font-weight: bold;
-        """)
-        header_layout.addWidget(self.lbl_active_model_badge)
+        self.lbl_active_model_badge = QLabel("")
+        self.lbl_active_model_badge.setObjectName("badge")
+        header_layout.addWidget(self.lbl_active_model_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         main_layout.addLayout(header_layout)
 
@@ -121,17 +121,17 @@ class SettingsWindow(QDialog):
         self.tab_shortcuts = self._wrap_in_scroll(self._create_shortcuts_tab())
         self.tab_sandbox = self._wrap_in_scroll(self._create_sandbox_tab())
 
-        self.tabs.addTab(self.tab_api, "🔑 API & Model (BYOK)")
-        self.tabs.addTab(self.tab_prompt, "✍️ Prompt & Tone")
-        self.tabs.addTab(self.tab_shortcuts, "⚡ Shortcuts & Triggers")
-        self.tabs.addTab(self.tab_sandbox, "🧪 Test Sandbox")
+        self.tabs.addTab(self.tab_api, "AI connection")
+        self.tabs.addTab(self.tab_prompt, "Prompt")
+        self.tabs.addTab(self.tab_shortcuts, "Shortcuts and popup")
+        self.tabs.addTab(self.tab_sandbox, "Try it")
 
         main_layout.addWidget(self.tabs)
 
         # Status & Footer
         footer_layout = QHBoxLayout()
         self.lbl_status = QLabel("")
-        self.lbl_status.setStyleSheet("font-size: 12px;")
+        set_tone(self.lbl_status, "muted")
         footer_layout.addWidget(self.lbl_status)
         footer_layout.addStretch()
 
@@ -141,7 +141,7 @@ class SettingsWindow(QDialog):
         btn_cancel.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         footer_layout.addWidget(btn_cancel)
 
-        btn_save = QPushButton("Save & Apply")
+        btn_save = QPushButton("Save")
         btn_save.setObjectName("primaryButton")
         btn_save.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         btn_save.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -156,8 +156,8 @@ class SettingsWindow(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(16)
 
-        # Group 1: API Endpoint & Credentials
-        grp_creds = QGroupBox("API Endpoint & Credentials")
+        # Group 1: Provider
+        grp_creds = QGroupBox("Provider")
         creds_layout = QVBoxLayout(grp_creds)
         creds_layout.setSpacing(10)
         creds_layout.setContentsMargins(14, 16, 14, 14)
@@ -197,8 +197,8 @@ class SettingsWindow(QDialog):
         self.txt_api_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.txt_api_key.setPlaceholderText("sk-or-v1-... or your provider key")
         
-        self.btn_toggle_key = QPushButton("👁")
-        self.btn_toggle_key.setFixedSize(36, 34)
+        self.btn_toggle_key = QPushButton("Show")
+        self.btn_toggle_key.setFixedWidth(72)
         self.btn_toggle_key.setToolTip("Show/Hide Key")
         self.btn_toggle_key.clicked.connect(self._toggle_key_visibility)
 
@@ -210,7 +210,7 @@ class SettingsWindow(QDialog):
         # Test Connection Button + Status
         test_bar = QHBoxLayout()
         test_bar.setSpacing(10)
-        self.btn_fetch_models = QPushButton("🔄 Test Connection & Fetch Models")
+        self.btn_fetch_models = QPushButton("Test connection and load models")
         self.btn_fetch_models.setObjectName("secondaryButton")
         self.btn_fetch_models.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_fetch_models.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -220,14 +220,14 @@ class SettingsWindow(QDialog):
         self.lbl_fetch_status = QLabel("")
         self.lbl_fetch_status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.lbl_fetch_status.setWordWrap(True)
-        self.lbl_fetch_status.setStyleSheet("font-size: 12px;")
+        set_tone(self.lbl_fetch_status, "muted")
         test_bar.addWidget(self.lbl_fetch_status)
         creds_layout.addLayout(test_bar)
 
         layout.addWidget(grp_creds)
 
-        # Group 2: Model Configuration (BYOK)
-        grp_model = QGroupBox("Model Configuration")
+        # Group 2: Model (BYOK)
+        grp_model = QGroupBox("Model")
         model_layout = QVBoxLayout(grp_model)
         model_layout.setSpacing(10)
         model_layout.setContentsMargins(14, 16, 14, 14)
@@ -311,7 +311,7 @@ class SettingsWindow(QDialog):
         layout.addWidget(self.txt_system_prompt)
 
         # Reset button
-        btn_reset_prompt = QPushButton("↺ Reset to Preset Default")
+        btn_reset_prompt = QPushButton("Reset to default")
         btn_reset_prompt.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         btn_reset_prompt.clicked.connect(self._reset_prompt_to_preset)
         layout.addWidget(btn_reset_prompt)
@@ -325,7 +325,7 @@ class SettingsWindow(QDialog):
         layout.setSpacing(14)
 
         # Shortcuts Group
-        grp_shortcuts = QGroupBox("Global Keyboard Shortcuts")
+        grp_shortcuts = QGroupBox("Keyboard shortcuts")
         grp_sc_layout = QVBoxLayout(grp_shortcuts)
         grp_sc_layout.setSpacing(10)
         grp_sc_layout.setContentsMargins(14, 16, 14, 14)
@@ -351,17 +351,17 @@ class SettingsWindow(QDialog):
         layout.addWidget(grp_shortcuts)
 
         # Floating Bubble Group
-        grp_bubble = QGroupBox("Floating Selection Bubble (Grammarly-style)")
+        grp_bubble = QGroupBox("Highlight button")
         grp_b_layout = QVBoxLayout(grp_bubble)
         grp_b_layout.setSpacing(10)
         grp_b_layout.setContentsMargins(14, 16, 14, 14)
 
-        self.chk_enable_bubble = QCheckBox("Show subtle ✨ Polish button when text is highlighted anywhere")
+        self.chk_enable_bubble = QCheckBox("Show the Polish button when I highlight text")
         grp_b_layout.addWidget(self.chk_enable_bubble)
 
         # Auto-hide seconds
         hide_layout = QHBoxLayout()
-        lbl_hide = QLabel("Auto-hide bubble after (seconds):")
+        lbl_hide = QLabel("Hide after (seconds):")
         self.spin_hide_sec = QSpinBox()
         self.spin_hide_sec.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.spin_hide_sec.setRange(2, 20)
@@ -375,16 +375,16 @@ class SettingsWindow(QDialog):
         layout.addWidget(grp_bubble)
 
         # Undo Toast Group
-        grp_toast = QGroupBox("Undo Notification Toast")
+        grp_toast = QGroupBox("Result bar")
         grp_t_layout = QVBoxLayout(grp_toast)
         grp_t_layout.setSpacing(10)
         grp_t_layout.setContentsMargins(14, 16, 14, 14)
 
-        self.chk_enable_toast = QCheckBox("Show floating Undo pill after text is polished")
+        self.chk_enable_toast = QCheckBox("Show Undo, Retry and Changes after a polish")
         grp_t_layout.addWidget(self.chk_enable_toast)
 
         toast_sec_layout = QHBoxLayout()
-        lbl_toast_sec = QLabel("Toast duration (seconds):")
+        lbl_toast_sec = QLabel("Hide after (seconds):")
         self.spin_toast_sec = QSpinBox()
         self.spin_toast_sec.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.spin_toast_sec.setRange(3, 30)
@@ -398,7 +398,7 @@ class SettingsWindow(QDialog):
         layout.addWidget(grp_toast)
 
         # General System Options
-        grp_gen = QGroupBox("General Options")
+        grp_gen = QGroupBox("General")
         grp_gen_layout = QVBoxLayout(grp_gen)
         grp_gen_layout.setSpacing(10)
         grp_gen_layout.setContentsMargins(14, 16, 14, 14)
@@ -459,7 +459,7 @@ class SettingsWindow(QDialog):
         # Test button & status
         test_bar = QHBoxLayout()
         test_bar.setSpacing(10)
-        self.btn_run_sandbox = QPushButton("✨ Run Polish Test")
+        self.btn_run_sandbox = QPushButton("Polish sample")
         self.btn_run_sandbox.setObjectName("primaryButton")
         self.btn_run_sandbox.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_run_sandbox.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -467,7 +467,7 @@ class SettingsWindow(QDialog):
         test_bar.addWidget(self.btn_run_sandbox)
 
         self.lbl_sandbox_status = QLabel("")
-        self.lbl_sandbox_status.setStyleSheet("font-size: 12px;")
+        set_tone(self.lbl_sandbox_status, "muted")
         test_bar.addWidget(self.lbl_sandbox_status)
         test_bar.addStretch()
         layout.addLayout(test_bar)
@@ -548,36 +548,18 @@ class SettingsWindow(QDialog):
     def _update_model_badge(self):
         override = self.txt_model_override.text().strip()
         if override:
-            self.lbl_active_model_badge.setText(f"Active: {override} (Override)")
-            self.lbl_active_model_badge.setStyleSheet("""
-                background-color: #2E1065;
-                color: #C084FC;
-                border: 1px solid #9333EA;
-                border-radius: 12px;
-                padding: 5px 14px;
-                font-size: 11px;
-                font-weight: bold;
-            """)
+            self.lbl_active_model_badge.setText(override)
         else:
             picker = self.cmb_model_picker.currentText().strip() or "openai/gpt-4o-mini"
-            self.lbl_active_model_badge.setText(f"Active: {picker}")
-            self.lbl_active_model_badge.setStyleSheet("""
-                background-color: #27272A;
-                color: #818CF8;
-                border: 1px solid #4F46E5;
-                border-radius: 12px;
-                padding: 5px 14px;
-                font-size: 11px;
-                font-weight: bold;
-            """)
+            self.lbl_active_model_badge.setText(picker)
 
     def _toggle_key_visibility(self):
         if self.txt_api_key.echoMode() == QLineEdit.EchoMode.Password:
             self.txt_api_key.setEchoMode(QLineEdit.EchoMode.Normal)
-            self.btn_toggle_key.setText("🔒")
+            self.btn_toggle_key.setText("Hide")
         else:
             self.txt_api_key.setEchoMode(QLineEdit.EchoMode.Password)
-            self.btn_toggle_key.setText("👁")
+            self.btn_toggle_key.setText("Show")
 
     def _on_provider_preset_changed(self, index: int):
         if index == 0:  # OpenRouter
@@ -613,9 +595,9 @@ class SettingsWindow(QDialog):
         api_key = self.txt_api_key.text().strip()
 
         self.btn_fetch_models.setEnabled(False)
-        self.btn_fetch_models.setText("⏳ Connecting...")
+        self.btn_fetch_models.setText("Connecting...")
         self.lbl_fetch_status.setText("Contacting server...")
-        self.lbl_fetch_status.setStyleSheet("color: #A1A1AA; font-size: 12px;")
+        set_tone(self.lbl_fetch_status, "muted")
 
         # Use QThread with pyqtSignal - completely prevents UI thread freeze or lost callbacks!
         self._fetch_worker = FetchModelsWorker(base_url, api_key)
@@ -624,11 +606,11 @@ class SettingsWindow(QDialog):
 
     def _on_fetch_models_done(self, success: bool, msg: str, models: List[str]):
         self.btn_fetch_models.setEnabled(True)
-        self.btn_fetch_models.setText("🔄 Test Connection & Fetch Models")
+        self.btn_fetch_models.setText("Test connection and load models")
 
         if success:
-            self.lbl_fetch_status.setText(f"✓ {msg}")
-            self.lbl_fetch_status.setStyleSheet("color: #10B981; font-weight: bold; font-size: 12px;")
+            self.lbl_fetch_status.setText(f"{msg}")
+            set_tone(self.lbl_fetch_status, "ok")
 
             current_text = self.cmb_model_picker.currentText()
             self.cmb_model_picker.clear()
@@ -641,14 +623,14 @@ class SettingsWindow(QDialog):
                 self.cmb_model_picker.setCurrentIndex(0)
             self._update_model_badge()
         else:
-            self.lbl_fetch_status.setText(f"✕ {msg}")
-            self.lbl_fetch_status.setStyleSheet("color: #EF4444; font-weight: bold; font-size: 12px;")
+            self.lbl_fetch_status.setText(f"{msg}")
+            set_tone(self.lbl_fetch_status, "error")
 
     def _run_sandbox_test(self):
         input_text = self.txt_sandbox_in.toPlainText().strip()
         if not input_text:
             self.lbl_sandbox_status.setText("Enter some text first!")
-            self.lbl_sandbox_status.setStyleSheet("color: #EF4444;")
+            set_tone(self.lbl_sandbox_status, "error")
             return
 
         base_url = self.txt_base_url.text().strip()
@@ -659,9 +641,9 @@ class SettingsWindow(QDialog):
         temp = self.spin_temp.value()
 
         self.btn_run_sandbox.setEnabled(False)
-        self.btn_run_sandbox.setText("⏳ Polishing...")
+        self.btn_run_sandbox.setText("Polishing...")
         self.lbl_sandbox_status.setText("Sending to model...")
-        self.lbl_sandbox_status.setStyleSheet("color: #A1A1AA;")
+        set_tone(self.lbl_sandbox_status, "muted")
 
         # Use QThread with pyqtSignal
         self._sandbox_worker = SandboxWorker(base_url, api_key, input_text, model, system_prompt, temp)
@@ -670,16 +652,16 @@ class SettingsWindow(QDialog):
 
     def _on_sandbox_done(self, success: bool, result: str):
         self.btn_run_sandbox.setEnabled(True)
-        self.btn_run_sandbox.setText("✨ Run Polish Test")
+        self.btn_run_sandbox.setText("Polish sample")
 
         if success:
             self.txt_sandbox_out.setPlainText(result)
-            self.lbl_sandbox_status.setText("✓ Success!")
-            self.lbl_sandbox_status.setStyleSheet("color: #10B981; font-weight: bold;")
+            self.lbl_sandbox_status.setText("Success!")
+            set_tone(self.lbl_sandbox_status, "ok")
         else:
             self.txt_sandbox_out.setPlainText(f"Error:\n{result}")
-            self.lbl_sandbox_status.setText("✕ Failed")
-            self.lbl_sandbox_status.setStyleSheet("color: #EF4444; font-weight: bold;")
+            self.lbl_sandbox_status.setText("Failed")
+            set_tone(self.lbl_sandbox_status, "error")
 
     def _on_save_clicked(self):
         self._stash_prompt()

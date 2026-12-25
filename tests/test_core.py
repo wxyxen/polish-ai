@@ -9,6 +9,7 @@ from polish_ai import winapi
 from polish_ai.api_client import APIClient
 from polish_ai.config import DEFAULT_SYSTEM_PROMPT, ConfigManager
 from polish_ai.global_hotkey import parse_shortcut
+from polish_ai.ui.diff_card import compare
 
 
 class ConfigTests(unittest.TestCase):
@@ -137,6 +138,19 @@ class SafetyTests(unittest.TestCase):
         self.window = 1
         self.assertEqual(self.m.undo_last(False), "undone")
         self.assertEqual(self.keys, ["v", "z"])
+
+
+class CompareTests(unittest.TestCase):
+    def test_words(self):
+        self.assertEqual(compare("i wants it.", "I want it."),
+                         [("removed", "i wants"), ("added", "I want"), ("same", " it.")])
+        self.assertEqual(compare("same", "same"), [("same", "same")])
+
+    def test_nothing_is_lost(self):
+        a, b = "One two  three.\nIt's  four\u2014five!", "One too three.\n\nIts four, five."
+        pieces = compare(a, b)
+        self.assertEqual("".join(t for k, t in pieces if k != "added"), a)
+        self.assertEqual("".join(t for k, t in pieces if k != "removed"), b)
 
 
 if __name__ == "__main__":

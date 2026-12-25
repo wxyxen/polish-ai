@@ -93,7 +93,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "general": {
         "start_with_windows": False,
-        "restore_clipboard_after_paste": True
+        "restore_clipboard_after_paste": True,
+        "translate_to": "English"
     }
 }
 

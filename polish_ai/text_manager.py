@@ -96,6 +96,13 @@ class TextManager:
             return self.read_selection(target.hwnd) == target.text
         return _plain_title(winapi.window_title(target.hwnd)) == _plain_title(target.title)
 
+    def reselect(self, target: Target):
+        """After an undo, some apps leave the cursor behind the text instead of selecting it.
+        If this selects the wrong thing, still_in_place() notices and nothing is pasted."""
+        if (len(target.text) <= 5000 and winapi.foreground_window() == target.hwnd
+                and self.read_selection(target.hwnd) is None):
+            winapi.select_backwards(len(target.text))
+
     def paste(self, target: Target, text: str) -> bool:
         """Pastes the text. Call restore_clipboard() about a second later."""
         saved = winapi.clipboard_snapshot()

@@ -129,7 +129,7 @@ class _INPUT(ctypes.Structure):
 
 _sig(user32.SendInput, wintypes.UINT, wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int)
 _MODIFIERS = (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C)  # Left/right Shift, Ctrl, Alt, Win
-_EXTENDED = {0xA3, 0xA5, 0x5B, 0x5C}
+_EXTENDED = {0xA3, 0xA5, 0x5B, 0x5C, 0x25}
 
 
 def _send(events) -> bool:
@@ -143,6 +143,12 @@ def _send(events) -> bool:
 
 def _held_modifiers():
     return [vk for vk in _MODIFIERS if user32.GetAsyncKeyState(vk) & 0x8000]
+
+
+def select_backwards(count: int) -> bool:
+    """Presses Shift+Left this many times."""
+    return _send([(m, True) for m in _held_modifiers()] + [(0xA0, False)]
+                 + [(0x25, False), (0x25, True)] * count + [(0xA0, True)])
 
 
 def send_ctrl(letter: str) -> bool:

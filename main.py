@@ -6,6 +6,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 
 from polish_ai.app import PolishAIApp
+from polish_ai.ui.theme import font, theme
 
 SINGLE_INSTANCE_SERVER_NAME = "polish_ai_single_instance_socket"
 if os.environ.get("POLISH_AI_HOME"):  # Separate settings folder for testing
@@ -27,6 +28,8 @@ def main():
     app.setApplicationDisplayName("Polish AI")
     app.setOrganizationName("PolishAI")
     app.setQuitOnLastWindowClosed(False)
+    app.setFont(font())
+    theme.start()
 
     # Single-instance check via QLocalSocket
     socket = QLocalSocket()
