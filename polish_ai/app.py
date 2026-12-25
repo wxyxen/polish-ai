@@ -1,3 +1,4 @@
+import time
 from dataclasses import dataclass
 from typing import List, Optional, Set
 from PyQt6.QtCore import QObject, QPoint, QTimer, pyqtSlot
@@ -15,7 +16,9 @@ from polish_ai.worker import AIWorker
 from polish_ai.ui.diff_card import DiffCard
 from polish_ai.ui.popup import Popup
 from polish_ai.ui.command_bar import CommandBar
-from polish_ai.ui.settings_window import SettingsWindow
+from polish_ai.history import History
+from polish_ai.ui.main_window import MainWindow
+from polish_ai.ui.pages.history_page import app_label
 from polish_ai.ui.tray_icon import SystemTrayIcon
 
 @dataclass
@@ -26,6 +29,8 @@ class Request:
     prompt: str
     working: str
     done: str
+    kind: str   # action, command or write; how it is listed in History
+    label: str
 
 
 class PolishAIApp(QObject):
@@ -50,12 +55,16 @@ class PolishAIApp(QObject):
         self.diff_card = DiffCard()
         self.command_bar = CommandBar()
         self.tray_icon = SystemTrayIcon()
-        self.settings_window = SettingsWindow(self.config_manager, self.api_client)
+        self.history = History(self.config_manager.config_dir)
+        self.window = MainWindow(self.config_manager, self.api_client, self.history)
+        self.command_bar.set_recent(self.history.recent_commands())
 
         # State tracking
         self.is_polishing = False
         self._request_id = 0
         self._recording = False
+        self._pause_timer = QTimer(self, singleShot=True, interval=3600 * 1000)
+        self._pause_timer.timeout.connect(lambda: self.set_paused(False))
         self._request: Optional[Request] = None
         self._bar_target: Optional[Target] = None
         self._workers: Set[AIWorker] = set()
@@ -64,16 +73,18 @@ class PolishAIApp(QObject):
         self._init_services()
 
     def _setup_connections(self):
-        # Settings
-        self.settings_window.sig_settings_saved.connect(self._on_settings_saved)
-        self.settings_window.sig_actions_changed.connect(self._on_actions_changed)
-        self.settings_window.sig_recording.connect(self._on_recording)
+        # Main window
+        self.window.sig_changed.connect(self.apply_settings)
+        self.window.sig_recording.connect(self._on_recording)
+        self.window.sig_copy.connect(self.text_manager.copy)
+        self.window.sig_history_cleared.connect(
+            lambda: self.command_bar.set_recent(self.history.recent_commands()))
 
         # Tray Icon
-        self.tray_icon.sig_open_settings.connect(self.show_settings)
+        self.tray_icon.sig_open.connect(self.open_window)
         self.tray_icon.sig_copy_original.connect(self._copy_last_original)
         self.tray_icon.sig_toggle_bubble.connect(self._on_toggle_bubble)
-        self.tray_icon.sig_toggle_shortcuts.connect(self._on_toggle_shortcuts)
+        self.tray_icon.sig_pause.connect(self.set_paused)
         self.tray_icon.sig_quit_app.connect(self.quit_app)
 
         # Global Hotkeys
@@ -91,7 +102,7 @@ class PolishAIApp(QObject):
         self.popup.sig_undo.connect(self.trigger_undo)
         self.popup.sig_retry.connect(self._retry)
         self.popup.sig_changes.connect(self._show_changes)
-        self.popup.sig_settings.connect(self.show_settings)
+        self.popup.sig_settings.connect(lambda: self.open_window("settings"))
         self.popup.sig_copy.connect(self.text_manager.copy)
         self.diff_card.sig_copy.connect(self.text_manager.copy)
 
@@ -101,50 +112,39 @@ class PolishAIApp(QObject):
         self.command_bar.sig_cancelled.connect(lambda: TextManager.activate(self._bar_target.hwnd))
 
     def _init_services(self):
-        cfg = self.config_manager.config
-        sc = cfg.get("shortcuts", {})
-        polish_key = sc.get("polish", "ctrl+alt+p")
-        undo_key = sc.get("undo", "ctrl+alt+z")
-
-        self._register_and_warn()
-        self.tray_icon.update_shortcut_labels(polish_key, undo_key)
-
-        # Start mouse hook
+        problems = self.apply_settings()
         self.mouse_hook.start()
-        show_bubble = cfg.get("ui", {}).get("show_floating_bubble", True)
-        self.mouse_hook.set_enabled(show_bubble)
-        self.tray_icon.action_bubble.setChecked(show_bubble)
-
-        # Show Tray Icon
         self.tray_icon.show()
-        if self.config_manager.notice:
-            self._warn(self.config_manager.notice)
+        notices = [n for n in (self.config_manager.notice, self.history.notice) if n]
+        if problems:
+            notices += problems + ["Choose another in Settings."]
+        if notices:
+            QTimer.singleShot(0, lambda: self._warn(" ".join(notices)))
 
     def _warn(self, text: str):
         self.tray_icon.showMessage("Polish AI", text, SystemTrayIcon.MessageIcon.Warning, 8000)
 
-    def _register_shortcuts(self) -> List[str]:
-        """Returns a plain-English line for each shortcut that does not work."""
+    def apply_settings(self) -> List[str]:
+        """Puts the current settings to work. Returns shortcuts that failed, in plain English."""
         cfg = self.config_manager.config
-        if not self.tray_icon.action_shortcuts.isChecked():
-            self.hotkey_manager.unregister_all()
-            return []
-        sc = cfg.get("shortcuts", {})
-        return self.hotkey_manager.register(
-            [("command", sc.get("polish", "ctrl+alt+p")), ("undo", sc.get("undo", "ctrl+alt+z"))]
-            + [(f"action:{a.id}", a.shortcut) for a in load_actions(cfg) if a.prompt.strip()])
-
-    def _register_and_warn(self):
+        self.api_client.update(cfg["api"]["base_url"], cfg["api"]["api_key"])
+        self.tray_icon.set_shortcuts(cfg["shortcuts"]["polish"], cfg["shortcuts"]["undo"])
+        self.tray_icon.action_bubble.setChecked(cfg["ui"]["show_floating_bubble"])
+        self.mouse_hook.set_enabled(cfg["ui"]["show_floating_bubble"] and not self.is_paused)
         problems = self._register_shortcuts()
-        if problems:
-            text = " ".join(problems) + " Choose another in Settings."
-            QTimer.singleShot(0, lambda: self._warn(text))
-
-    def _on_actions_changed(self):
-        self.popup.set_actions(usable_actions(self.config_manager.config))
-        self.settings_window.actions_page.show_problems(self._register_shortcuts())
+        self.window.show_problems(problems)
         if self._recording:  # Still choosing keys, so they must not fire yet
             self.hotkey_manager.unregister_all()
+        return problems
+
+    def _register_shortcuts(self) -> List[str]:
+        if self.is_paused:
+            self.hotkey_manager.unregister_all()
+            return []
+        cfg = self.config_manager.config
+        return self.hotkey_manager.register(
+            [("command", cfg["shortcuts"]["polish"]), ("undo", cfg["shortcuts"]["undo"])]
+            + [(f"action:{a.id}", a.shortcut) for a in load_actions(cfg) if a.prompt.strip()])
 
     def _on_recording(self, recording: bool):
         self._recording = recording
@@ -152,6 +152,21 @@ class PolishAIApp(QObject):
             self.hotkey_manager.unregister_all()
         else:
             self._register_shortcuts()
+
+    @property
+    def is_paused(self) -> bool:
+        return self._pause_timer.isActive()
+
+    def set_paused(self, paused: bool):
+        """Pausing turns off the shortcuts and the pen for an hour."""
+        if paused:
+            self._pause_timer.start()
+            self.popup.dismiss()
+            self.command_bar.hide()
+        else:
+            self._pause_timer.stop()
+        self.tray_icon.set_paused(time.strftime("%H:%M", time.localtime(time.time() + 3600)) if paused else "")
+        self.apply_settings()
 
     @pyqtSlot(str)
     def _on_hotkey(self, name: str):
@@ -169,20 +184,18 @@ class PolishAIApp(QObject):
 
     # --- Highlight button ---
 
-    def _is_ignored(self, app: str) -> bool:
-        ignored = self.config_manager.config.get("privacy", {}).get("ignored_apps", [])
-        return app.lower() in (name.lower() for name in ignored)
-
     @pyqtSlot(int, int)
     def _on_selection_detected(self, _x: int, _y: int):
         cfg = self.config_manager.config.get("ui", {})
         if self.is_polishing or self.command_bar.isVisible() or not cfg.get("show_floating_bubble", True):
             return
         hwnd = winapi.foreground_window()
-        if winapi.is_own_window(hwnd) or self._is_ignored(winapi.app_name(hwnd)):
+        app = winapi.app_name(hwnd)
+        if winapi.is_own_window(hwnd) or self.config_manager.is_off_in(app):
             return
         self.diff_card.hide()
         # QCursor is correct on scaled displays, unlike the raw mouse position
+        self.popup.set_actions(usable_actions(self.config_manager.config, app))
         self.popup.show_button(QCursor.pos(), cfg.get("bubble_auto_hide_seconds", 6))
 
     @pyqtSlot(int, int)
@@ -217,13 +230,11 @@ class PolishAIApp(QObject):
         target = self.text_manager.current_target()
         if not target.hwnd or winapi.is_own_window(target.hwnd):
             return None
-        if self._is_ignored(target.app):
-            self.popup.show_message(f"Polish AI is off in {target.app}.", 4)
+        if self.config_manager.is_off_in(target.app):
+            self.popup.show_message(f"Polish AI is off in {app_label(target.app)}.", 4)
             return None
 
-        api_cfg = self.config_manager.config.get("api", {})
-        base_url = api_cfg.get("base_url", "")
-        if not api_cfg.get("api_key", "").strip() and "localhost" not in base_url and "127.0.0.1" not in base_url:
+        if not self.config_manager.has_connection():
             self.popup.show_message("Add your AI key to get started.", 10, button="settings")
             return None
         target.text = self.text_manager.read_selection(target.hwnd) or ""
@@ -244,7 +255,7 @@ class PolishAIApp(QObject):
         cfg = self.config_manager.config
         action = next((a for a in load_actions(cfg) if a.id == action_id), None)
         if action is not None:
-            self._start(Request(target, target.text, prompt_for(action, cfg), action.working, action.done))
+            self._start(Request(target, target.text, prompt_for(action, cfg), action.working, action.done, "action", action.name))
 
     # --- Command bar ---
 
@@ -255,7 +266,7 @@ class PolishAIApp(QObject):
             return
         self.popup.dismiss()
         self._bar_target = target
-        self.command_bar.open(QCursor.pos(), usable_actions(self.config_manager.config), target.text)
+        self.command_bar.open(QCursor.pos(), usable_actions(self.config_manager.config, target.app), target.text)
 
     def _on_bar_action(self, action_id: str):
         TextManager.activate(self._bar_target.hwnd)
@@ -265,9 +276,9 @@ class PolishAIApp(QObject):
         target = self._bar_target
         TextManager.activate(target.hwnd)
         if target.text:
-            self._start(Request(target, target.text, prompt_for_command(text), "Working", "Done"))
+            self._start(Request(target, target.text, prompt_for_command(text), "Working", "Done", "command", text))
         else:
-            self._start(Request(target, text, DEFAULT_GENERATION_PROMPT, "Writing", "Written"))
+            self._start(Request(target, text, DEFAULT_GENERATION_PROMPT, "Writing", "Written", "write", text))
 
     def _start(self, request: Request, retry: bool = False):
         self.is_polishing = True
@@ -302,6 +313,9 @@ class PolishAIApp(QObject):
         if target.text and result == target.text:
             self.popup.show_message("Nothing to change.", 3, "ok")
             return
+        if self.config_manager.config["privacy"]["save_history"]:
+            # Before pasting, so a result that can't be pasted isn't lost
+            self.history.add(target.app, self._request.kind, self._request.label, target.text, result)
         if not self.text_manager.still_in_place(target) or not self.text_manager.paste(target, result):
             self.popup.show_message("Ready. Your selection changed, so nothing was pasted.", 30,
                                     button="Copy result", copy_text=result)
@@ -383,58 +397,27 @@ class PolishAIApp(QObject):
         if record and record.original:
             self.text_manager.copy(record.original)
 
-    def show_settings(self):
+    # --- Window and tray ---
+
+    def open_window(self, page: str = ""):
         if not self.is_polishing:
             self.popup.dismiss()
         self.command_bar.hide()
-        self.settings_window.load_values_from_config()
-        self.settings_window.show()
-        self.settings_window.raise_()
-        self.settings_window.activateWindow()
-
-    def _on_settings_saved(self, new_config: dict):
-        # Update config and API client with new values
-        self.config_manager.config = new_config
-        api_cfg = new_config.get("api", {})
-        self.api_client.update(
-            base_url=api_cfg.get("base_url", "https://openrouter.ai/api/v1"),
-            api_key=api_cfg.get("api_key", "")
-        )
-
-        sc = new_config.get("shortcuts", {})
-        polish_key = sc.get("polish", "ctrl+alt+p")
-        undo_key = sc.get("undo", "ctrl+alt+z")
-
-        self._register_and_warn()
-        self.tray_icon.update_shortcut_labels(polish_key, undo_key)
-
-        show_bubble = new_config.get("ui", {}).get("show_floating_bubble", True)
-        self.mouse_hook.set_enabled(show_bubble)
-        self.tray_icon.action_bubble.setChecked(show_bubble)
-
-        self.tray_icon.showMessage(
-            "Polish AI",
-            "Settings saved and applied!",
-            SystemTrayIcon.MessageIcon.Information,
-            2000
-        )
+        self.window.open(page)
 
     def _on_toggle_bubble(self, enabled: bool):
-        cfg = self.config_manager.config
-        cfg.setdefault("ui", {})["show_floating_bubble"] = enabled
-        self.config_manager.save_config(cfg)
-        self.mouse_hook.set_enabled(enabled)
+        self.config_manager.config["ui"]["show_floating_bubble"] = enabled
+        self.config_manager.save_config()
+        self.apply_settings()
+        if self.window.isVisible():
+            self.window.settings_page.load()
         if not enabled and self.popup.state in ("button", "menu"):
             self.popup.dismiss()
 
-    def _on_toggle_shortcuts(self, enabled: bool):
-        if enabled:
-            self._register_shortcuts()
-        else:
-            self.hotkey_manager.unregister_all()
-
     def quit_app(self):
+        self.window.flush()
         self.hotkey_manager.unregister_all()
         self.mouse_hook.stop()
         self.tray_icon.hide()
+        self.history.close()
         self.q_app.quit()

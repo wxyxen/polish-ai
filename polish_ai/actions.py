@@ -98,9 +98,12 @@ def default_for(action_id: str) -> Optional[Action]:
     return next((a for a in built_ins() if a.id == action_id), None)
 
 
-def usable_actions(config: dict) -> List[Action]:
-    """What the popup and command bar offer. Never empty, so there is always a default."""
-    return [a for a in load_actions(config) if a.usable] or built_ins()[:1]
+def usable_actions(config: dict, app: str = "") -> List[Action]:
+    """What the popup and command bar offer, starting with the default for this app.
+    Never empty, so there is always a default."""
+    actions = [a for a in load_actions(config) if a.usable] or built_ins()[:1]
+    first = config.get("apps", {}).get(app.lower())
+    return sorted(actions, key=lambda a: a.id != first)  # Keeps your order otherwise
 
 
 def prompt_for(action: Action, config: dict) -> str:

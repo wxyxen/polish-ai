@@ -72,6 +72,13 @@ def animations_enabled() -> bool:
     return bool(value.value)
 
 
+def set_tone(label, tone: str):
+    """Colours a status line: ok, muted or error."""
+    label.setProperty("tone", tone)
+    label.style().unpolish(label)
+    label.style().polish(label)
+
+
 _ASSETS = (Path(__file__).parent / "assets").as_posix()
 
 _WINDOW_QSS = Template("""
@@ -81,16 +88,9 @@ QLabel, QCheckBox { background: transparent; }
 QLabel#titleLabel { font-size: 18px; font-weight: 600; }
 QLabel#subtitleLabel, QLabel#hintLabel { font-size: 12px; color: $muted; }
 QLabel#fieldLabel { font-size: 12px; font-weight: 600; }
-QLabel#badge { font-size: 12px; color: $muted; background: $surface; border: 1px solid $border;
-               border-radius: 8px; padding: 4px 10px; }
 QLabel[tone="muted"] { font-size: 12px; color: $muted; }
 QLabel[tone="ok"] { font-size: 12px; color: $accent; }
 QLabel[tone="error"] { font-size: 12px; color: $error; }
-
-QTabWidget::pane { border: 1px solid $border; border-radius: 8px; background: $background; top: -1px; }
-QTabBar::tab { background: transparent; color: $muted; padding: 8px 16px; border-bottom: 2px solid transparent; }
-QTabBar::tab:selected { color: $text; border-bottom: 2px solid $accent; }
-QTabBar::tab:hover:!selected { color: $text; }
 
 QGroupBox { background: $surface; border: 1px solid $border; border-radius: 8px; margin-top: 24px;
             padding: 8px; font-weight: 600; }
@@ -99,7 +99,7 @@ QGroupBox QWidget { background-color: $surface; }
 
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: $surface; border: 1px solid $border;
     border-radius: 6px; padding: 0 10px; min-height: 32px; max-height: 32px; }
-QTextEdit, QPlainTextEdit { background: $surface; border: 1px solid $border; border-radius: 6px; padding: 8px; }
+QTextEdit, QPlainTextEdit { background-color: $surface; border: 1px solid $border; border-radius: 6px; padding: 8px; }
 QLineEdit, QTextEdit, QPlainTextEdit { selection-background-color: $accent; selection-color: $on_accent; }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QTextEdit:focus, QPlainTextEdit:focus
     { border: 1px solid $accent; }
@@ -127,6 +127,17 @@ QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid $muted; bord
 QCheckBox::indicator:hover, QCheckBox::indicator:focus { border: 1px solid $accent; }
 QCheckBox::indicator:checked { border: 1px solid $accent; background: $accent_soft; image: url("$assets/check.svg"); }
 
+QListWidget#nav { background: $surface; border: none; border-right: 1px solid $border; padding: 16px 8px; outline: none; }
+QListWidget#nav::item { padding: 8px; margin-bottom: 2px; border-radius: 6px; color: $text; }
+QListWidget#nav::item:hover { background: $hover; }
+QListWidget#nav::item:selected { background: $accent_soft; color: $text; }
+QListWidget#plainList { border: none; outline: none; }
+QPushButton#segment { background: transparent; border: 1px solid transparent; color: $muted; padding: 0 12px;
+                      min-height: 28px; max-height: 28px; }
+QPushButton#segment:hover { background: $hover; }
+QPushButton#segment:checked { background: $accent_soft; color: $text; }
+QPushButton#segment:focus { border: 1px solid $accent; }
+QPushButton#primaryButton:disabled { background: $pressed; color: $muted; border: 1px solid $border; }
 QPushButton#iconButton { padding: 0; min-width: 32px; max-width: 32px; }
 QListWidget#sideList { background: $surface; border: 1px solid $border; border-radius: 8px; padding: 4px; outline: none; }
 QListWidget#sideList::item { padding: 7px 6px; border-radius: 6px; color: $text; }
@@ -140,7 +151,6 @@ QScrollBar::handle:vertical { background: $border; border-radius: 3px; min-heigh
 QScrollBar::handle:vertical:hover { background: $muted; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
-QSplitter::handle { background: transparent; height: 8px; }
 """)
 
 _MENU_QSS = Template("""

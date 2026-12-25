@@ -52,11 +52,12 @@ CRITICAL RULES:
 3. Match the language, tone, and formatting requested or implied.
 4. Keep the output clean, natural, and directly ready to be inserted into the user's active document or chat."""
 
-CONFIG_VERSION = 3
+CONFIG_VERSION = 4
+DEFAULT_MODEL = "openai/gpt-4o-mini"
 
 # Apps where Polish AI never sends keystrokes. In a terminal, Ctrl+C stops the
 # running command and pasted lines are executed; password managers are private.
-DEFAULT_IGNORED_APPS = [
+SENSITIVE_APPS = [
     "windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe",
     "openconsole.exe", "wezterm-gui.exe", "alacritty.exe", "mintty.exe", "putty.exe",
     "1password.exe", "bitwarden.exe", "keepass.exe", "keepassxc.exe",
@@ -67,8 +68,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "api": {
         "base_url": "https://openrouter.ai/api/v1",
         "api_key": "",
-        "model_picker": "openai/gpt-4o-mini",
-        "model_override": "",
+        "model": DEFAULT_MODEL,
         "temperature": 0.3,
         "max_tokens": 4096
     },
@@ -80,19 +80,24 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "show_floating_bubble": True,
         "bubble_auto_hide_seconds": 6,
         "show_undo_toast": True,
-        "undo_toast_duration_seconds": 7,
-        "sound_feedback": False
+        "undo_toast_duration_seconds": 7
     },
     "actions": [],  # Only your changes; see actions.py
     "privacy": {
-        "ignored_apps": DEFAULT_IGNORED_APPS
+        "skip_sensitive_apps": True,
+        "save_history": True
     },
+    "apps": {},  # "discord.exe": "off", or the id of the action to use first there
     "general": {
         "start_with_windows": False,
         "restore_clipboard_after_paste": True,
         "translate_to": "English"
     }
 }
+
+def is_local(url: str) -> bool:
+    return "localhost" in url or "127.0.0.1" in url
+
 
 def _copy(value):
     return json.loads(json.dumps(value))
@@ -159,7 +164,9 @@ class ConfigManager:
                 shutil.copy2(self.config_path, backup)
             if data.get("version", 1) < 2:
                 self._migrate_v1(data)
-            self._migrate_v2(data)
+            if data.get("version", 1) < 3:
+                self._migrate_v2(data)
+            self._migrate_v3(data)
 
         self._deep_update(config, data)
         blob = config["api"].get("api_key_encrypted", "")
@@ -192,7 +199,6 @@ class ConfigManager:
     @staticmethod
     def _migrate_v2(data: dict):
         """Tone presets became actions. Wording you wrote moves to the matching action."""
-        data["version"] = CONFIG_VERSION
         prompt = data.pop("prompt", {})
         wording = {}
         for tone, action_id in (("Professional & Executive", "professional"), ("Casual & Friendly", "friendly"),
@@ -207,18 +213,26 @@ class ConfigManager:
         order = ("polish", "shorten", "translate", "grammar", "professional", "friendly")
         data.setdefault("actions", [{"id": i, **({"prompt": wording[i]} if i in wording else {})} for i in order])
 
+    @staticmethod
+    def _migrate_v3(data: dict):
+        """Two model boxes became one, and the ignore list became one list of apps."""
+        data["version"] = CONFIG_VERSION
+        api = data.setdefault("api", {})
+        picked, override = api.pop("model_picker", ""), api.pop("model_override", "")
+        if override.strip() or picked.strip():
+            api["model"] = override.strip() or picked.strip()
+        ignored = data.setdefault("privacy", {}).pop("ignored_apps", [])
+        apps = data.setdefault("apps", {})
+        for name in ignored:
+            if name.lower() not in SENSITIVE_APPS:
+                apps[name.lower()] = "off"
+
     def _deep_update(self, target: dict, source: dict):
         for k, v in source.items():
             if isinstance(v, dict) and isinstance(target.get(k), dict):
                 self._deep_update(target[k], v)
             else:
                 target[k] = v
-
-    def merged(self, changes: Dict[str, Any]) -> Dict[str, Any]:
-        """Returns the current settings with changes applied on top."""
-        config = _copy(self.config)
-        self._deep_update(config, changes)
-        return config
 
     def save_config(self, new_config: Optional[Dict[str, Any]] = None) -> bool:
         if new_config is not None:
@@ -246,12 +260,18 @@ class ConfigManager:
         os.replace(tmp, path)
 
     def get_effective_model(self) -> str:
-        api_cfg = self.config.get("api", {})
-        override = api_cfg.get("model_override", "").strip()
-        if override:
-            return override
-        picker = api_cfg.get("model_picker", "").strip()
-        return picker or "openai/gpt-4o-mini"
+        return self.config.get("api", {}).get("model", "").strip() or DEFAULT_MODEL
+
+    def has_connection(self) -> bool:
+        """False until there is an AI key. An AI running on this PC needs none."""
+        api = self.config.get("api", {})
+        return bool(api.get("api_key", "").strip()) or is_local(api.get("base_url", ""))
+
+    def is_off_in(self, app: str) -> bool:
+        app = app.lower()
+        if app in SENSITIVE_APPS and self.config.get("privacy", {}).get("skip_sensitive_apps", True):
+            return True
+        return self.config.get("apps", {}).get(app) == "off"
 
     @staticmethod
     def is_autostart_enabled() -> bool:

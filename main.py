@@ -59,17 +59,14 @@ def main():
             client_sock.waitForReadyRead(500)
             msg = client_sock.readAll().data().decode("utf-8")
             if "SHOW_SETTINGS" in msg:
-                polish_app.show_settings()
+                polish_app.open_window()
             client_sock.disconnectFromServer()
 
     server.newConnection.connect(on_new_connection)
 
-    # If first run and no API key configured, show Settings immediately
-    cfg = polish_app.config_manager.config
-    api_key = cfg.get("api", {}).get("api_key", "").strip()
-    base_url = cfg.get("api", {}).get("base_url", "").strip()
-    if not api_key and "localhost" not in base_url and "127.0.0.1" not in base_url:
-        QTimer.singleShot(400, polish_app.show_settings)
+    # First run: there is no AI key yet
+    if not polish_app.config_manager.has_connection():
+        QTimer.singleShot(400, lambda: polish_app.open_window("setup"))
 
     sys.exit(app.exec())
 

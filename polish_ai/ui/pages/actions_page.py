@@ -4,9 +4,10 @@ from typing import List, Optional
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
+    QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from polish_ai.actions import Action, default_for, load_actions, new_action, prompt_for, store_actions
+from polish_ai.ui.connection_form import field
 from polish_ai.ui.icons import icon
 from polish_ai.ui.shortcut_edit import ShortcutEdit
 from polish_ai.ui.theme import theme
@@ -15,12 +16,6 @@ from polish_ai.worker import AIWorker
 LANGUAGES = ["Arabic", "Chinese", "Dutch", "English", "French", "German", "Greek", "Hindi", "Italian", "Japanese",
              "Korean", "Polish", "Portuguese", "Russian", "Spanish", "Swedish", "Turkish", "Ukrainian"]
 SAMPLE = "i wants to say that we are happy with this results and will schedule next meet on monday."
-
-
-def _field(text: str) -> QLabel:
-    label = QLabel(text)
-    label.setObjectName("fieldLabel")
-    return label
 
 
 class ActionsPage(QWidget):
@@ -38,10 +33,15 @@ class ActionsPage(QWidget):
         self._save_timer = QTimer(self, singleShot=True, interval=500, timeout=self.save)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(16)
+        layout.setContentsMargins(20, 20, 20, 16)
+        layout.setSpacing(20)
         layout.addLayout(self._build_list())
-        layout.addLayout(self._build_editor(), 1)
+        editor = QWidget()
+        editor.setLayout(self._build_editor())
+        scroll = QScrollArea(widgetResizable=True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(editor)
+        layout.addWidget(scroll, 1)
         theme.changed.connect(self._refresh_list)
 
     # --- Layout ---
@@ -81,6 +81,7 @@ class ActionsPage(QWidget):
 
     def _build_editor(self) -> QVBoxLayout:
         column = QVBoxLayout()
+        column.setContentsMargins(0, 0, 8, 0)
         column.setSpacing(6)
         self.name = QLineEdit(maxLength=40)
         self.prompt = QPlainTextEdit(placeholderText="Say what to do with the text, for example: Turn this into a short bullet list.")
@@ -91,16 +92,16 @@ class ActionsPage(QWidget):
         self.shortcut = ShortcutEdit()
         self.shown = QCheckBox("Show in the popup and command bar")
 
-        column.addWidget(_field("Name"))
+        column.addWidget(field("Name"))
         column.addWidget(self.name)
         column.addSpacing(4)
-        column.addWidget(_field("Instructions"))
+        column.addWidget(field("Instructions"))
         column.addWidget(self.prompt, 3)
-        self._language_label = _field("Translate to")
+        self._language_label = field("Translate to")
         column.addWidget(self._language_label)
         column.addWidget(self.language)
         column.addSpacing(4)
-        column.addWidget(_field("Shortcut (optional)"))
+        column.addWidget(field("Shortcut (optional)"))
         column.addWidget(self.shortcut)
         column.addSpacing(4)
         row = QHBoxLayout()
@@ -118,7 +119,7 @@ class ActionsPage(QWidget):
         self.status.setProperty("tone", "error")
         column.addWidget(self.status)
 
-        column.addWidget(_field("Try it"))
+        column.addWidget(field("Try it"))
         self.sample = QPlainTextEdit(SAMPLE)
         self.sample.setTabChangesFocus(True)
         self.output = QPlainTextEdit(readOnly=True, placeholderText="The result appears here.")
@@ -259,8 +260,6 @@ class ActionsPage(QWidget):
     def save(self):
         self._save_timer.stop()
         store_actions(self._config.config, self._actions)
-        if not self._config.save_config():
-            self.show_problems(["Your changes could not be saved to disk."])
         self.sig_changed.emit()
 
     def flush(self):

@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -11,6 +12,7 @@ from polish_ai import winapi
 from polish_ai.api_client import APIClient
 from polish_ai.config import DEFAULT_SYSTEM_PROMPT, ConfigManager
 from polish_ai.global_hotkey import parse_shortcut, shortcut_text
+from polish_ai.history import History
 from polish_ai.ui.command_bar import choices_for
 from polish_ai.ui.diff_card import compare
 
@@ -34,6 +36,7 @@ class ConfigTests(unittest.TestCase):
         self.write(json.dumps({
             "api": {"api_key": "secret-key", "model_override": "my/model"},
             "shortcuts": {"polish": "ctrl+shift+q"},
+            "privacy": {"ignored_apps": ["cmd.exe", "Game.exe"]},
             "prompt": {"system_prompt": "My own wording", "current_preset": "Casual & Friendly"},
         }))
         m = ConfigManager(self.dir)
@@ -44,6 +47,9 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(actions["polish"].prompt, "My own wording")  # What Polish did before, it still does
         self.assertEqual(actions["friendly"].prompt, "My own wording")
         self.assertNotIn("prompt", m.config)
+        self.assertEqual(m.config["apps"], {"game.exe": "off"})
+        self.assertTrue(m.is_off_in("Game.exe") and m.is_off_in("cmd.exe"))
+        self.assertFalse(m.is_off_in("notepad.exe"))
         self.assertNotIn("secret-key", self.read())
         self.assertTrue(os.path.exists(os.path.join(self.dir, "config.v1-backup.json")))
         self.assertEqual(ConfigManager(self.dir).config["api"]["api_key"], "secret-key")
@@ -161,6 +167,46 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(self.keys, ["v", "z"])
 
 
+class HistoryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.h = History(self.dir)
+        self.addCleanup(lambda: self.h.close())
+
+    def test_search_delete_clear(self):
+        self.h.add("discord.exe", "action", "Polish", "helo wrld", "Hello world")
+        self.h.add("winword.exe", "command", "make it 100% formal", "hey", "Good day")
+        self.assertEqual([e.result for e in self.h.search()], ["Good day", "Hello world"])
+        self.assertEqual([e.app for e in self.h.search("world HELO")], ["discord.exe"])
+        self.assertEqual(len(self.h.search("100%")), 1)
+        self.assertEqual(self.h.search("1%0"), [])
+        self.assertEqual(self.h.recent_commands(), ["make it 100% formal"])
+        self.h.delete(self.h.search("formal")[0].id)
+        self.assertEqual(len(self.h.search()), 1)
+        self.h.clear()
+        self.assertEqual(self.h.search(), [])
+        with open(self.h.path, "rb") as f:
+            self.assertNotIn(b"Hello world", f.read())  # Really gone, not just hidden
+
+    def test_old_entries_disappear(self):
+        for days in (31, 29):
+            with mock.patch("polish_ai.history.time.time", return_value=time.time() - days * 86400):
+                self.h.add("a.exe", "action", "Polish", "x", f"{days} days")
+        self.h.purge()
+        self.assertEqual([e.result for e in self.h.search()], ["29 days"])
+
+    def test_damaged_file_does_not_stop_the_app(self):
+        self.h.close()
+        with open(self.h.path, "wb") as f:
+            f.write(b"not a database" * 100)
+        self.h = History(self.dir)
+        self.assertIn("damaged", self.h.notice)
+        self.h.add("a.exe", "action", "Polish", "x", "y")
+        self.assertEqual(len(self.h.search()), 1)
+
+
 class ActionTests(unittest.TestCase):
     def test_changes_survive_saving(self):
         config = {}
@@ -186,6 +232,12 @@ class ActionTests(unittest.TestCase):
             a.hidden = True
         store_actions(config, actions)
         self.assertEqual([a.id for a in usable_actions(config)], ["polish"])
+
+    def test_default_for_an_app_comes_first(self):
+        config = {"apps": {"discord.exe": "friendly", "gone.exe": "custom-deleted"}}
+        self.assertEqual([a.id for a in usable_actions(config, "Discord.exe")][:3], ["friendly", "polish", "shorten"])
+        self.assertEqual(usable_actions(config, "gone.exe")[0].id, "polish")
+        self.assertEqual(usable_actions(config, "notepad.exe")[0].id, "polish")
 
     def test_language_and_odd_characters(self):
         translate = next(a for a in load_actions({}) if a.id == "translate")

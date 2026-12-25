@@ -80,6 +80,10 @@ class APIClient:
         headers = self.get_headers()
 
         try:
+            if "openrouter.ai" in self.base_url and self.api_key:
+                # OpenRouter shows its model list to anyone, so the key needs its own check
+                if self._session.get(f"{self.base_url}/key", headers=headers, timeout=(5.0, 15.0)).status_code == 401:
+                    return False, "OpenRouter does not accept this key. Check that you copied all of it.", []
             # 5s to establish connection, 15s to read response
             resp = self._session.get(models_url, headers=headers, timeout=(5.0, 15.0))
             if resp.status_code == 401:

@@ -15,6 +15,9 @@ _SHAPES = {  # On a 24 x 24 grid
     "professional": '<rect x="4" y="8" width="16" height="11" rx="2"/><path d="M9 8V6.5A1.5 1.5 0 0 1 10.5 5h3A1.5 1.5 0 0 1 15 6.5V8M4 13h16"/>',
     "friendly": '<circle cx="12" cy="12" r="8.5"/><path d="M8.5 14c1.8 2.3 5.2 2.3 7 0M9 9.5v.01M15 9.5v.01"/>',
     "bolt": '<path d="M13 3.5L5.5 13.5H11L10.5 20.5L18.5 10.5H13z"/>',
+    "history": '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5.2l3.4 2"/>',
+    "pause": '<path d="M9 6v12M15 6v12"/>',
+    "play": '<path d="M8 5.5v13l10.5-6.5z"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "up": '<path d="M7 14l5-5 5 5"/>',
     "down": '<path d="M7 10l5 5 5-5"/>',
@@ -53,8 +56,8 @@ def icon(name: str, color: str) -> QIcon:
     return result
 
 
-def app_icon() -> QIcon:
-    """White pen on the accent colour; readable on light and dark taskbars."""
+def app_icon(paused: bool = False) -> QIcon:
+    """White pen on the accent colour, or grey while paused. Readable on light and dark taskbars."""
     result = QIcon()
     for size in (16, 20, 24, 32, 40, 48, 64, 256):
         pixmap = QPixmap(size, size)
@@ -62,7 +65,7 @@ def app_icon() -> QIcon:
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#0F7377"))
+        painter.setBrush(QColor("#7A8187" if paused else "#0F7377"))
         painter.drawRoundedRect(QRectF(0, 0, size, size), size * 0.24, size * 0.24)
         inset = size * 0.17
         paint_icon(painter, QRectF(inset, inset, size - 2 * inset, size - 2 * inset), "pen", "#FFFFFF")

@@ -86,7 +86,7 @@ class CommandBar(FloatingCard):
         self._actions: List[Action] = []
         self._choices: List[Choice] = []
         self._index = self._first = 0
-        self._recent: List[str] = []  # Newest first; forgotten when the app closes
+        self._recent: List[str] = []  # Newest first
         self._recalled = -1
 
         outer = QVBoxLayout(self)
@@ -134,6 +134,9 @@ class CommandBar(FloatingCard):
             f" selection-background-color: {c.accent}; selection-color: {c.on_accent}; }}")
         for label in (self._hint, self._preview):
             label.setStyleSheet(f"color: {c.muted}")
+
+    def set_recent(self, commands: List[str]):
+        self._recent = list(commands)
 
     # --- Opening ---
 

@@ -16,7 +16,8 @@ from polish_ai.config import ConfigManager
 from polish_ai.ui.diff_card import DiffCard
 from polish_ai.ui.command_bar import CommandBar
 from polish_ai.ui.popup import Popup
-from polish_ai.ui.settings_window import SettingsWindow
+from polish_ai.history import History
+from polish_ai.ui.main_window import MainWindow
 from polish_ai.ui.theme import font, theme
 from polish_ai.ui.tray_icon import SystemTrayIcon
 
@@ -71,10 +72,23 @@ for s in shots:
 painter.end()
 sheet.save(os.path.join(folder, f"popups-{mode}-{ratio:g}.png"))
 m = ConfigManager()
-w = SettingsWindow(m, APIClient())
-w.show(); app.processEvents()
-w.load_values_from_config()
-for i in (1, 2):
-    w.tabs.setCurrentIndex(i); app.processEvents()
-    w.grab().save(os.path.join(folder, f"settings{i}-{mode}-{ratio:g}.png"))
+m.is_autostart_enabled = lambda: True
+m.config["apps"] = {"discord.exe": "friendly", "steam.exe": "off"}
+h = History(m.config_dir)
+h.add("winword.exe", "command", "make this a polite refusal", "no i cant come", "Thank you for the invitation. Unfortunately, I can't make it.")
+h.add("discord.exe", "write", "short birthday wish", "", "Happy birthday! Hope it's a great one.")
+h.add("chrome.exe", "action", "Polish", text, "I want to say that we are happy with these results and will schedule our next meeting on Monday.")
+w = MainWindow(m, APIClient(), h)
+for page in ("history", "actions", "settings", "setup"):
+    w.open(page)
+    for _ in range(5):
+        app.processEvents()
+    w.grab().save(os.path.join(folder, f"{page}-{mode}-{ratio:g}.png"))
+    if page == "settings":
+        from PyQt6.QtWidgets import QScrollArea
+        bar = w.settings_page.findChild(QScrollArea).verticalScrollBar()
+        for n, value in enumerate((bar.maximum() // 2, bar.maximum())):
+            bar.setValue(value)
+            app.processEvents()
+            w.grab().save(os.path.join(folder, f"settings-{n + 2}-{mode}-{ratio:g}.png"))
 os._exit(0)

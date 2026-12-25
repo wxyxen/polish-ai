@@ -81,6 +81,20 @@ def app_name(hwnd: int) -> str:
         kernel32.CloseHandle(handle)
 
 
+def open_apps() -> list:
+    """Programs that have a window open now, such as ['discord.exe', 'winword.exe']."""
+    import win32gui
+    found = set()
+
+    def visit(hwnd, _):
+        if win32gui.IsWindowVisible(hwnd) and win32gui.GetWindowText(hwnd) and not is_own_window(hwnd):
+            found.add(app_name(hwnd))
+        return True
+
+    win32gui.EnumWindows(visit, None)
+    return sorted(found - {"", "explorer.exe", "textinputhost.exe", "applicationframehost.exe"})
+
+
 # --- Mouse cursor -----------------------------------------------------------
 
 

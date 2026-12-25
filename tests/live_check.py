@@ -287,9 +287,25 @@ def main():
         check("Copied text is given back", winapi.text_from(winapi.clipboard_snapshot() or {}) == "keep me")
 
         calls = FakeAI.calls
-        app.config_manager.config["privacy"]["ignored_apps"].append(winapi.app_name(winapi.foreground_window()))
+        app.config_manager.config["apps"][winapi.app_name(winapi.foreground_window())] = "off"
         tell(one, "set ignored"); focus(one); polish(0.5)
         check("Ignored apps are left alone", FakeAI.calls == calls and " is off in " in message(), message())
+
+        app.config_manager.config["apps"].clear()
+        entries = app.history.search()
+        check("History has the changes, with app and action", {"Polish", "Bullets", "Shorten"} <= {e.label for e in entries}
+              and any(e.kind == "command" for e in entries) and all(e.app.startswith("python") for e in entries),
+              [(e.app, e.kind, e.label) for e in entries])
+        app.config_manager.config["apps"][entries[0].app] = "custom-1"
+        tell(one, "set app default"); focus(one); hotkey(0x84); pump(0.4); type_keys("\r"); pump(0.8)
+        check("The default action for an app comes first", FakeAI.prompt.startswith("Make a list"), FakeAI.prompt[:60])
+        app.set_paused(True)
+        focus(one); hotkey(0x84); pump(0.4)
+        paused = not app.command_bar.isVisible()
+        app.set_paused(False)
+        focus(one); hotkey(0x84); pump(0.6)
+        check("Pause silences the shortcuts and resume brings them back", paused and app.command_bar.isVisible())
+        app.command_bar.cancel()
     finally:
         one.kill(); two.kill()
         if original_clipboard is not None:
@@ -297,6 +313,7 @@ def main():
         app.hotkey_manager.unregister_all(); app.mouse_hook.stop(); app.tray_icon.hide()
         pump(0.2)
     print(f"{sum(results)} of {len(results)} passed")
+    app.history.close()
     home.cleanup()
     os._exit(0 if all(results) else 1)
 
