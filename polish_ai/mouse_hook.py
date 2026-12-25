@@ -7,7 +7,7 @@ from pynput import mouse, keyboard as pynput_keyboard
 from polish_ai import winapi
 
 class MouseHookManager(QObject):
-    sig_selection_detected = pyqtSignal(int, int)  # x, y
+    sig_selection_detected = pyqtSignal(int, int)  # From the mouse back to where the drag began
     sig_dismiss_bubble = pyqtSignal(int, int)      # x, y
     sig_escape_pressed = pyqtSignal()
 
@@ -21,6 +21,7 @@ class MouseHookManager(QObject):
         self._last_release_time = 0.0
         self._enabled = True
         self._press_on_text = False
+        self._press_on_own = False
         self.typed_since_paste = False  # Then Ctrl+Z would undo the typing, not the polish
 
         # Returns True if (x, y), in real screen pixels, is on one of our own windows
@@ -73,7 +74,8 @@ class MouseHookManager(QObject):
             self._press_time = now
             self._press_on_text = winapi.cursor_may_be_text()
             # If mouse pressed outside our widget, signal potential dismiss
-            if not self.is_over_app_widget(x, y):
+            self._press_on_own = self.is_over_app_widget(x, y)
+            if not self._press_on_own:
                 self.sig_dismiss_bubble.emit(x, y)
         else:
             # Mouse released
@@ -82,8 +84,8 @@ class MouseHookManager(QObject):
             dist = math.hypot(dx, dy)
             duration = now - self._press_time
 
-            # If click was directly on our widget, do nothing
-            if self.is_over_app_widget(x, y):
+            # If click was directly on our widget, or it was being dragged, do nothing
+            if self._press_on_own or self.is_over_app_widget(x, y):
                 return
 
             # Dragging a window, file or slider starts with a non-text cursor
@@ -93,14 +95,14 @@ class MouseHookManager(QObject):
 
             # Case 1: Drag selection (user dragged mouse across text)
             if dist >= 16 and 0.04 < duration < 4.0:
-                self.sig_selection_detected.emit(x, y)
+                self.sig_selection_detected.emit(-dx, -dy)
                 self._last_release_time = now
                 return
 
             # Case 2: Double click (user double-clicked to select a word)
             time_since_last_release = now - self._last_release_time
             if dist < 6 and time_since_last_release < 0.38:
-                self.sig_selection_detected.emit(x, y)
+                self.sig_selection_detected.emit(0, 0)
                 self._last_release_time = now
                 return
 

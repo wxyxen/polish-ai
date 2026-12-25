@@ -1,9 +1,9 @@
 import time
 from dataclasses import dataclass
 from typing import List, Optional, Set
-from PyQt6.QtCore import QObject, QPoint, QTimer, pyqtSlot
+from PyQt6.QtCore import QObject, QPoint, QRect, QTimer, pyqtSlot
 from PyQt6.QtWidgets import QApplication
-from PyQt6.QtGui import QCursor
+from PyQt6.QtGui import QCursor, QGuiApplication
 
 from polish_ai.config import ConfigManager, DEFAULT_GENERATION_PROMPT
 from polish_ai.api_client import APIClient
@@ -14,7 +14,7 @@ from polish_ai.mouse_hook import MouseHookManager
 from polish_ai.actions import load_actions, prompt_for, prompt_for_command, usable_actions
 from polish_ai.worker import AIWorker
 from polish_ai.ui.diff_card import DiffCard
-from polish_ai.ui.popup import Popup
+from polish_ai.ui.popup import Popup, text_around
 from polish_ai.ui.command_bar import CommandBar
 from polish_ai.history import History
 from polish_ai.ui.main_window import MainWindow
@@ -66,6 +66,8 @@ class PolishAIApp(QObject):
         self._pause_timer = QTimer(self, singleShot=True, interval=3600 * 1000)
         self._pause_timer.timeout.connect(lambda: self.set_paused(False))
         self._request: Optional[Request] = None
+        self._text_area: Optional[QRect] = None  # Around the text last highlighted with the mouse
+        self._text_window = 0
         self._bar_target: Optional[Target] = None
         self._workers: Set[AIWorker] = set()
 
@@ -176,7 +178,7 @@ class PolishAIApp(QObject):
             self.command_bar.press_again()
         elif not self.is_polishing and not self.command_bar.isVisible():
             self.popup.dismiss()
-            self.popup.move_anchor(QCursor.pos())
+            self._anchor_popup()
             if name == "command":
                 self.open_command_bar()
             else:
@@ -184,19 +186,32 @@ class PolishAIApp(QObject):
 
     # --- Highlight button ---
 
+    def _selected_area(self) -> QRect:
+        """Where the selected text is. If it wasn't selected with the mouse, near the mouse is the best guess."""
+        if self._text_area and self._text_window == winapi.foreground_window():
+            return self._text_area
+        return text_around(QCursor.pos())
+
+    def _anchor_popup(self):
+        area, mouse = self._selected_area(), QCursor.pos()
+        self.popup.move_anchor(mouse if area.contains(mouse) else area.center(), area)
+
     @pyqtSlot(int, int)
-    def _on_selection_detected(self, _x: int, _y: int):
+    def _on_selection_detected(self, dx: int, dy: int):
         cfg = self.config_manager.config.get("ui", {})
         if self.is_polishing or self.command_bar.isVisible() or not cfg.get("show_floating_bubble", True):
             return
         hwnd = winapi.foreground_window()
+        mouse = QCursor.pos()  # Correct on scaled displays, unlike the raw mouse position
+        scale = (QGuiApplication.screenAt(mouse) or QGuiApplication.primaryScreen()).devicePixelRatio()
+        self._text_area = text_around(mouse, mouse + QPoint(round(dx / scale), round(dy / scale)))
+        self._text_window = hwnd
         app = winapi.app_name(hwnd)
         if winapi.is_own_window(hwnd) or self.config_manager.is_off_in(app):
             return
         self.diff_card.hide()
-        # QCursor is correct on scaled displays, unlike the raw mouse position
         self.popup.set_actions(usable_actions(self.config_manager.config, app))
-        self.popup.show_button(QCursor.pos(), cfg.get("bubble_auto_hide_seconds", 6))
+        self.popup.show_button(mouse, cfg.get("bubble_auto_hide_seconds", 6), self._text_area)
 
     @pyqtSlot(int, int)
     def _on_dismiss_bubble(self, x: int, _y: int):
@@ -204,6 +219,7 @@ class PolishAIApp(QObject):
         if self.popup.state in ("button", "menu"):
             self.popup.dismiss()
         if x != -1:
+            self._text_area = None
             self.diff_card.hide()
 
     @pyqtSlot()
@@ -266,7 +282,7 @@ class PolishAIApp(QObject):
             return
         self.popup.dismiss()
         self._bar_target = target
-        self.command_bar.open(QCursor.pos(), usable_actions(self.config_manager.config, target.app), target.text)
+        self.command_bar.open(QCursor.pos(), self._selected_area(), usable_actions(self.config_manager.config, target.app), target.text)
 
     def _on_bar_action(self, action_id: str):
         TextManager.activate(self._bar_target.hwnd)
@@ -340,14 +356,14 @@ class PolishAIApp(QObject):
         if self.diff_card.isVisible():
             self.diff_card.hide()
         elif record:
-            self.diff_card.show_changes(record.original, record.result, self.popup.geometry())
+            self.diff_card.show_changes(record.original, record.result, self.popup.card(), self.popup.above_text)
 
     # --- Undo and retry ---
 
     @pyqtSlot()
     def _undo_by_shortcut(self):
         if not self.popup.isVisible():
-            self.popup.move_anchor(QCursor.pos())
+            self._anchor_popup()
         self.trigger_undo()
 
     @pyqtSlot()

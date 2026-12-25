@@ -1,24 +1,30 @@
 """Shared pieces for everything that floats above other apps."""
 import win32con
 import win32gui
-from PyQt6.QtCore import QPoint, QPropertyAnimation, QRectF, QSize, Qt, QTimer
+from typing import Optional
+
+from PyQt6.QtCore import QPoint, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer
 from PyQt6.QtGui import QColor, QGuiApplication, QPainter, QPen
-from PyQt6.QtWidgets import QAbstractButton, QWidget
+from PyQt6.QtWidgets import QAbstractButton, QApplication, QWidget
 
 from polish_ai.ui.icons import paint_icon
 from polish_ai.ui.theme import FADE_MS, FONT_BODY, RADIUS, animations_enabled, font, theme
 
 SHADOW = 12  # Room around the card for its shadow
+EDGE = 4     # Kept free at the edges of the screen
 
 
 class FloatingCard(QWidget):
     """A rounded card that stays on top. Unless it takes focus, clicking it leaves
-    the selection in the other app untouched."""
+    the selection in the other app untouched. It can be dragged, and never leaves the screen."""
 
     def __init__(self, takes_focus: bool = False):
         super().__init__(None)
         self._takes_focus = takes_focus
         self.radius = float(RADIUS)
+        self.dragging = False
+        self._grab: Optional[QPoint] = None  # Where the mouse went down
+        self._grab_pos = QPoint()
         flags = (Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
                  | Qt.WindowType.NoDropShadowWindowHint)
         if not takes_focus:
@@ -37,6 +43,63 @@ class FloatingCard(QWidget):
             hwnd = int(self.winId())
             style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
             win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, style | win32con.WS_EX_NOACTIVATE)
+        self.stay_on_screen()
+
+    # --- Position ---
+
+    def card(self) -> QRect:
+        """What you see, without the shadow."""
+        return self.geometry().adjusted(SHADOW, SHADOW, -SHADOW, -SHADOW)
+
+    def stay_on_screen(self):
+        if self.dragging:
+            return
+        card = self.card()
+        inside = keep_inside(card, usable_area(card.center()))
+        if inside != card:
+            self.move(inside.topLeft() - QPoint(SHADOW, SHADOW))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.isVisible():
+            self.stay_on_screen()
+
+    # --- Dragging. Buttons pass their mouse moves on, so any spot works as a handle. ---
+
+    def grab_at(self, point: QPoint):
+        self._grab, self._grab_pos = point, self.pos()
+
+    def drag_to(self, point: QPoint) -> bool:
+        """True once the mouse moved far enough to be a drag instead of a click."""
+        if self._grab is None:
+            return False
+        if not self.dragging:
+            if (point - self._grab).manhattanLength() < QApplication.startDragDistance():
+                return False
+            self.dragging = True
+        self.move(self._grab_pos + point - self._grab)
+        return True
+
+    def drop(self):
+        self._grab = None
+        if self.dragging:
+            self.dragging = False
+            self.stay_on_screen()
+            self.dropped()
+
+    def dropped(self):
+        """For cards that need to know they were moved by hand."""
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.grab_at(event.globalPosition().toPoint())
+
+    def mouseMoveEvent(self, event):
+        self.drag_to(event.globalPosition().toPoint())
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.drop()
 
     def fade_in(self):
         if self.isVisible():
@@ -70,6 +133,16 @@ def screen_area(point: QPoint):
     return screen.availableGeometry()
 
 
+def usable_area(point: QPoint) -> QRect:
+    return screen_area(point).adjusted(EDGE, EDGE, -EDGE, -EDGE)
+
+
+def keep_inside(rect: QRect, area: QRect) -> QRect:
+    x = max(area.left(), min(rect.left(), area.right() + 1 - rect.width()))
+    y = max(area.top(), min(rect.top(), area.bottom() + 1 - rect.height()))
+    return QRect(QPoint(x, y), rect.size())
+
+
 class FlatButton(QAbstractButton):
     """Icon, text or both, on a transparent background."""
     HEIGHT, ICON, PAD, GAP = 32, 18, 7, 7
@@ -83,6 +156,28 @@ class FlatButton(QAbstractButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+
+    def mousePressEvent(self, event):
+        super().mousePressEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and isinstance(self.window(), FloatingCard):
+            self.window().grab_at(event.globalPosition().toPoint())
+
+    def mouseMoveEvent(self, event):
+        card = self.window()
+        if isinstance(card, FloatingCard) and card.drag_to(event.globalPosition().toPoint()):
+            self.setDown(False)  # Moved, not clicked
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        card = self.window()
+        if isinstance(card, FloatingCard):
+            if card.dragging:
+                self.setDown(False)
+                card.drop()
+                return
+            card.drop()
+        super().mouseReleaseEvent(event)
 
     def sizeHint(self) -> QSize:
         width = 2 * self.PAD + (self.ICON if self.icon_name else 0)

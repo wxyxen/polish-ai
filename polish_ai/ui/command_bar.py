@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from typing import List, Optional
 
-from PyQt6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter
 from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
@@ -11,7 +11,7 @@ from polish_ai.actions import Action
 from polish_ai.global_hotkey import pretty
 from polish_ai.ui.icons import paint_icon
 from polish_ai.ui.theme import FONT_SMALL, font, theme
-from polish_ai.ui.widgets import SHADOW, FlatButton, FloatingCard, Glyph, screen_area
+from polish_ai.ui.widgets import SHADOW, FlatButton, FloatingCard, Glyph, keep_inside, usable_area
 
 WIDTH, MAX_ROWS = 600, 8
 
@@ -88,6 +88,7 @@ class CommandBar(FloatingCard):
         self._index = self._first = 0
         self._recent: List[str] = []  # Newest first
         self._recalled = -1
+        self._max_rows = MAX_ROWS
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(SHADOW + 6, SHADOW + 6, SHADOW + 6, SHADOW + 6)
@@ -140,9 +141,11 @@ class CommandBar(FloatingCard):
 
     # --- Opening ---
 
-    def open(self, near: QPoint, actions: List[Action], selected_text: str):
+    def open(self, near: QPoint, text_area: QRect, actions: List[Action], selected_text: str):
         """With selected text: polish, command or action. Without: write from scratch."""
         self.writing = not selected_text
+        area = usable_area(near)
+        self._max_rows = max(2, min(MAX_ROWS, (area.height() - 90) // 34))
         self._actions = actions
         self._recalled = -1
         self.input.clear()
@@ -159,17 +162,31 @@ class CommandBar(FloatingCard):
                 " ".join(selected_text[:400].split()), Qt.TextElideMode.ElideRight, WIDTH - 130)
             self._preview.setText(f"{count}  \u00b7  {quote}")
         self._refresh()
-        self.input.setFixedWidth(WIDTH - 60 - (88 if self.writing else 0))
-        self.layout().activate()
-
-        area = screen_area(near)
-        self.move(area.x() + (area.width() - self.width()) // 2, area.y() + int(area.height() * 0.24))
+        self.input.setFixedWidth(WIDTH - 60 - (72 if self.writing else 0))
+        for layout in (self._rows, self.layout()):
+            layout.activate()
+        self.move(self._spot(area, text_area) - QPoint(SHADOW, SHADOW))
         self.fade_in()
         self.raise_()
         self.activateWindow()
         if not winapi.is_own_window(winapi.foreground_window()):
             winapi.user32.SwitchToThisWindow(int(self.winId()), True)
         self.input.setFocus()
+
+    def _spot(self, area: QRect, text: QRect) -> QPoint:
+        """The usual place, or the nearest one that leaves the selected text visible."""
+        size = self.layout().totalSizeHint() - QSize(2 * SHADOW, 2 * SHADOW)
+        x = area.left() + (area.width() - size.width()) // 2
+        usual = area.top() + int(area.height() * 0.24)
+        places = [usual, text.top() - 8 - size.height(), text.bottom() + 8]
+        cards = [keep_inside(QRect(QPoint(x, y), size), area) for y in places]
+
+        def covered(card: QRect) -> int:
+            return max(0, min(card.bottom(), text.bottom()) - max(card.top(), text.top()))
+
+        if self.writing:  # Nothing is selected, so there is nothing to keep visible
+            return cards[0].topLeft()
+        return min(cards, key=lambda c: (covered(c), abs(c.top() - usual))).topLeft()
 
     # --- The list ---
 
@@ -188,11 +205,12 @@ class CommandBar(FloatingCard):
             old.hide()
             old.deleteLater()
         # Keep the selected row in view when there are more than fit
-        self._first = max(min(self._first, self._index), self._index - MAX_ROWS + 1)
-        for i in range(self._first, min(self._first + MAX_ROWS, len(self._choices))):
+        self._first = max(min(self._first, self._index), self._index - self._max_rows + 1)
+        for i in range(self._first, min(self._first + self._max_rows, len(self._choices))):
             row = _Row(self._choices[i], i == self._index)
             row.clicked.connect(lambda _, n=i: self._run(self._choices[n]))
             self._rows.addWidget(row)
+            row.show()  # Otherwise it counts as empty until a moment later
 
     def _move(self, step: int):
         text = self.input.text()

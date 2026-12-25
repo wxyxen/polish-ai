@@ -37,6 +37,7 @@ You need Windows 10 or 11 and Python 3.10 or newer.
 
 - Text is pasted only if the same text is still selected in the same window. Otherwise you can copy the result.
 - What you had copied is put back afterwards.
+- Popups keep clear of the selected text. Drag them anywhere, also by their buttons.
 - Terminals and password managers are skipped unless you change that in Settings.
 
 ## Privacy
@@ -56,7 +57,7 @@ You need Windows 10 or 11 and Python 3.10 or newer.
 | `polish_ai/ui/` | Popup, command bar, window and design |
 
 ```powershell
-.venv\Scripts\python -m unittest tests.test_core tests.test_editor   # Quick, nothing on screen
+.venv\Scripts\python -m unittest tests.test_core tests.test_editor tests.test_popups   # Quick, nothing on screen
 .venv\Scripts\python -m tests.live_check                             # Real keys and mouse for about 45 s; don't touch the PC
 .venv\Scripts\python -m tests.gallery some-folder light              # Pictures of every screen
 ```

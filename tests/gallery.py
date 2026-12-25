@@ -15,7 +15,7 @@ from polish_ai.api_client import APIClient
 from polish_ai.config import ConfigManager
 from polish_ai.ui.diff_card import DiffCard
 from polish_ai.ui.command_bar import CommandBar
-from polish_ai.ui.popup import Popup
+from polish_ai.ui.popup import Popup, text_around
 from polish_ai.history import History
 from polish_ai.ui.main_window import MainWindow
 from polish_ai.ui.theme import font, theme
@@ -48,15 +48,15 @@ p.show_message("Ready. Your selection changed, so nothing was pasted.", 0, butto
 p.show_message("Too many requests, or your AI account is out of credit (429).", 0, "error", "retry"); shot(p)
 d = DiffCard()
 d.show_changes("i wants to say that we are happy with this results and will schedule next meet on monday.\nthanks",
-               "I want to say that we are happy with these results and will schedule our next meeting on Monday.\n\nThanks!", p.geometry())
+               "I want to say that we are happy with these results and will schedule our next meeting on Monday.\n\nThanks!", p.card(), False)
 shot(d)
 text = "i wants to say that we are happy with this results and will schedule next meet on monday"
 acts = load_actions({}); acts[1].shortcut = "ctrl+alt+s"
 b = CommandBar()
-b.open(at, acts, ""); shot(b)
-b.open(at, acts, text); shot(b)
-b.open(at, acts, text); b.input.setText("translate to Spanish"); b._refresh(); shot(b)
-b.open(at, acts, text); b.input.setText("pro"); b._refresh(); shot(b)
+b.open(at, text_around(at), acts, ""); shot(b)
+b.open(at, text_around(at), acts, text); shot(b)
+b.open(at, text_around(at), acts, text); b.input.setText("translate to Spanish"); b._refresh(); shot(b)
+b.open(at, text_around(at), acts, text); b.input.setText("pro"); b._refresh(); shot(b)
 t = SystemTrayIcon(); t.menu.popup(at); shot(t.menu); t.menu.hide()
 
 ratio = shots[0].devicePixelRatio()

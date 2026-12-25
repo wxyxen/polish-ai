@@ -1,15 +1,25 @@
 """The one popup: highlight button, progress, result bar and messages."""
 from typing import List, Optional
 
-from PyQt6.QtCore import QPoint, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QCursor
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from polish_ai.actions import Action
-from polish_ai.ui.theme import RADIUS, theme
-from polish_ai.ui.widgets import SHADOW, Divider, FlatButton, FloatingCard, Glyph, Spinner, screen_area
+from polish_ai.ui.theme import RADIUS, floating_scroll_qss, theme
+from polish_ai.ui.widgets import (
+    SHADOW, Divider, FlatButton, FloatingCard, Glyph, Spinner, keep_inside, usable_area)
 
 IN_ROW = 3  # Actions shown directly; the rest are under "More"
+LINE = 16    # From the mouse to the edge of a line of text, roughly
+GAP = 4      # Between the text and the popup
+
+
+def text_around(point: QPoint, start: Optional[QPoint] = None) -> QRect:
+    """Roughly where the selected text is: the lines between where the drag began and ended."""
+    start = start or point
+    return QRect(QPoint(min(point.x(), start.x()), min(point.y(), start.y()) - LINE),
+                 QPoint(max(point.x(), start.x()), max(point.y(), start.y()) + LINE))
 
 
 class Popup(FloatingCard):
@@ -27,7 +37,11 @@ class Popup(FloatingCard):
         self.state = "hidden"  # button, menu, working, done, message
         self.message = ""
         self._actions = actions
-        self._anchor = QPoint(200, 200)
+        self.above_text = True
+        self._moved_to: Optional[QPoint] = None  # Set once you drag it
+        self._edge = self._top = 0  # Side and top of the main row; menus grow from there
+        self._extra_above = False
+        self.move_anchor(QPoint(200, 200))
         self._mirrored = False
         self._seconds = 0.0
         self._body: Optional[QWidget] = None
@@ -50,9 +64,9 @@ class Popup(FloatingCard):
 
     # --- States ---
 
-    def show_button(self, anchor: QPoint, seconds: float):
+    def show_button(self, anchor: QPoint, seconds: float, text: Optional[QRect] = None):
         """The small round button beside highlighted text."""
-        self._anchor = anchor
+        self.move_anchor(anchor, text)
         self._begin("button", seconds)
         row = self._row(margin=2)
         self._main_button = FlatButton(self._actions[0].icon, accent=True, name=self._actions[0].name)
@@ -70,9 +84,7 @@ class Popup(FloatingCard):
             widget.hide()
             row.addWidget(widget)
 
-        # Near the right edge the bar opens to the left, so the button never moves from under the mouse
-        needed = sum(w.sizeHint().width() for w in self._hidden_until_hover) + 120
-        self._mirrored = anchor.x() + 8 + needed > screen_area(anchor).right()
+        self._set_mirrored(anchor.x() + 8, usable_area(anchor))
         self._present()
 
     def show_working(self, text: str):
@@ -115,9 +127,11 @@ class Popup(FloatingCard):
         self._add_button(row, FlatButton("close", name="Close"), self.dismiss)
         self._present()
 
-    def move_anchor(self, anchor: QPoint):
-        """Used when a new request starts somewhere else on screen."""
+    def move_anchor(self, anchor: QPoint, text: Optional[QRect] = None):
+        """Used when a new request starts somewhere else on screen. text is what must stay visible."""
         self._anchor = anchor
+        self._text = text or text_around(anchor)
+        self._moved_to = None
 
     def dismiss(self):
         for timer in (self._hide_timer, self._expand_timer, self._collapse_timer):
@@ -132,6 +146,9 @@ class Popup(FloatingCard):
         self._collapse_timer.stop()
         self.state, self._seconds, self._mirrored = state, seconds, False
         self._extra = None
+        if self.dragging:  # A new state arrived in the middle of a drag
+            self._moved_to = self.card().topLeft()
+            self.dragging = False
         if self._body is not None:
             self._outer.removeWidget(self._body)
             self._body.hide()
@@ -168,6 +185,7 @@ class Popup(FloatingCard):
         row.addWidget(button, alignment=Qt.AlignmentFlag.AlignTop)
 
     def _present(self):
+        self._choose_spot()
         self._place()
         self.fade_in()
         self.update()
@@ -176,23 +194,62 @@ class Popup(FloatingCard):
         else:
             self._hide_timer.stop()
 
+    # --- Position ---
+
+    def _choose_spot(self):
+        """Clear of the selected text: above it, or below it if there is no room."""
+        height = self._settle().height()
+        area = usable_area(self._anchor)
+        if self._moved_to is not None:  # You dragged it, so it stays there
+            self._edge, self._top, self.above_text = self._moved_to.x(), self._moved_to.y(), False
+            return
+        above, below = self._text.top() - GAP - height, self._text.bottom() + GAP
+        # The pen needs room for its menu on the same side, or the menu would open over the text
+        menu = (max(0, len(self._actions) - IN_ROW) + 1) * FlatButton.HEIGHT + 4 if self.state == "button" else 0
+        for extra in (menu, 0):
+            fits_above, fits_below = above - extra >= area.top(), below + height + extra <= area.bottom()
+            if fits_above or fits_below:
+                break
+        # The pen stays near the mouse, which is at the end of the text after dragging down
+        near_end = self.state == "button" and self._anchor.y() - self._text.top() > self._text.bottom() - self._anchor.y()
+        self.above_text = fits_above and not (near_end and fits_below) or not fits_below
+        self._top = above if self.above_text else below
+        self._edge = self._anchor.x() + (-8 if self._mirrored else 8)
+
+    def _settle(self) -> QSize:
+        """The real size of the card. Inner layouts go first, or the answer is out of date."""
+        self._body.show()  # Qt shows new parts a moment later, and counts them as empty until then
+        if self._extra is not None:
+            self._extra.layout().activate()
+        for layout in (self._stack, self._outer):
+            layout.invalidate()
+            layout.activate()
+        return self._outer.totalSizeHint() - QSize(2 * SHADOW, 2 * SHADOW)
+
     def _place(self):
-        round_button = self.state == "button"
-        self.radius = 18.0 if round_button else float(RADIUS)
+        self.radius = 18.0 if self.state == "button" else float(RADIUS)
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft if self._mirrored else Qt.LayoutDirection.LeftToRight)
-        self._outer.activate()
-        size = self._outer.totalSizeHint()
-        area = screen_area(self._anchor).adjusted(4 - SHADOW, 4 - SHADOW, SHADOW - 4, SHADOW - 4)
-        if self._mirrored:
-            x = self._anchor.x() - 8 - size.width() + SHADOW
-        else:
-            x = self._anchor.x() + 8 - SHADOW
-        y = self._anchor.y() - 44 - SHADOW
-        if y < area.top():
-            y = self._anchor.y() + 24 - SHADOW
-        x = max(area.left(), min(x, area.right() - size.width()))
-        y = max(area.top(), min(y, area.bottom() - size.height()))
-        self.move(x, y)
+        size = self._settle()
+        x = self._edge - size.width() if self._mirrored else self._edge
+        y = self._top - (self._extra.height() if self._extra is not None and self._extra_above else 0)
+        card = keep_inside(QRect(QPoint(x, y), size), usable_area(QPoint(self._edge, self._top)))
+        self.move(card.topLeft() - QPoint(SHADOW, SHADOW))
+
+    def _set_mirrored(self, x: int, area: QRect):
+        """Near the right edge the bar opens to the left, so the button never moves from under the mouse."""
+        needed = sum(w.sizeHint().width() for w in self._hidden_until_hover) + 120
+        self._mirrored = x + needed > area.right()
+
+    def dropped(self):
+        card = self.card()
+        self._moved_to = card.topLeft()
+        self.above_text = False
+        if self.state == "button":
+            self._set_mirrored(card.left(), usable_area(card.center()))
+            self._expand_timer.start()
+        self._edge = card.left() + (card.width() if self._mirrored else 0)
+        self._top = card.top() + (self._extra.height() if self._extra is not None and self._extra_above else 0)
+        self._place()
 
     # --- Hover ---
 
@@ -215,7 +272,7 @@ class Popup(FloatingCard):
         super().leaveEvent(event)
 
     def _expand(self):
-        if self.state != "button" or self._main_button.isDown():
+        if self.state != "button" or self.dragging or self._main_button.isDown():
             return
         self.state = "menu"
         self._main_button.setText(self._actions[0].name)
@@ -248,9 +305,9 @@ class Popup(FloatingCard):
         if self._extra is not None:
             self._remove_extra()
         else:
-            self._extra = QWidget()
-            column = QVBoxLayout(self._extra)
-            column.setContentsMargins(2, 0, 2, 2)
+            menu = QWidget()
+            column = QVBoxLayout(menu)
+            column.setContentsMargins(2, 2, 2, 2)
             column.setSpacing(0)
             for action in self._actions[IN_ROW:]:
                 button = FlatButton(action.icon, action.name)
@@ -259,9 +316,36 @@ class Popup(FloatingCard):
             command = FlatButton("pen", "Type a command")
             command.clicked.connect(lambda: self.sig_command.emit())
             column.addWidget(command)
-            self._stack.addWidget(self._extra)
+            self._open_extra(menu)
         self._place()
         self.update()
+
+    def _open_extra(self, menu: QWidget):
+        """Opens away from the text, or the other way if only that has room. Scrolls if neither has."""
+        size = menu.sizeHint()
+        card, area = self.card(), usable_area(self.card().center())
+        up, down = card.top() - area.top(), area.bottom() - card.bottom()
+        first, second = (up, down) if self.above_text else (down, up)
+        flip = first < size.height() and second > first
+        self._extra_above = self.above_text != flip
+        room = max(FlatButton.HEIGHT, second if flip else first)
+        self._extra = QWidget()
+        box = QVBoxLayout(self._extra)
+        box.setContentsMargins(0, 0, 0, 0)
+        if size.height() > room:
+            scroll = QScrollArea(widgetResizable=True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setStyleSheet(floating_scroll_qss())
+            menu.setStyleSheet("background: transparent")
+            scroll.setWidget(menu)
+            scroll.setMinimumWidth(size.width() + 10)
+            box.addWidget(scroll)
+        else:
+            box.addWidget(menu)
+        self._extra.setFixedHeight(min(size.height(), room))
+        self._stack.insertWidget(0 if self._extra_above else -1, self._extra)
+        self._extra.show()
 
     def _copy(self, button: FlatButton, text: str):
         self.sig_copy.emit(text)

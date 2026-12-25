@@ -217,6 +217,20 @@ def main():
         win32api.mouse_event(2, 0, 0); pump(0.03); win32api.mouse_event(4, 0, 0); pump(1.2)
         text = tell(one, "read")[0]
         check("Clicking the button polishes the highlighted part", text.startswith("AI(") or " AI(" in text, (text, message()))
+        # Drag the pen by its own button: it moves, and must not start a polish
+        tell(one, "set drag over these words"); tell(one, "none"); focus(one)
+        drag(left + int(8 * scale), y, left + int(130 * scale), y)
+        rect = win32gui.GetWindowRect(int(app.popup.winId()))
+        spot = (rect[0] + int(30 * scale), rect[1] + int(30 * scale))
+        win32api.SetCursorPos(spot); pump(0.05); app.popup.raise_()
+        if not winapi.is_own_point(*spot):
+            raise SystemExit("Another window covers the practice button, so the check stopped before dragging.")
+        asked = app._request_id
+        drag(*spot, spot[0] + int(90 * scale), spot[1] + int(120 * scale))
+        moved = win32gui.GetWindowRect(int(app.popup.winId()))
+        check("Dragging the pen moves it and does not polish", app._request_id == asked and app.popup.state in ("button", "menu")
+              and abs(moved[1] - rect[1] - 120 * scale) < 4 * scale and tell(one, "read")[0] == "drag over these words",
+              (rect, moved, app.popup.state, tell(one, "read")))
         app.popup.dismiss(); focus(one)
         frame = win32gui.GetWindowRect(hwnd)
         x, y = (frame[0] + frame[2]) // 2, top - int(14 * scale)

@@ -79,6 +79,14 @@ def set_tone(label, tone: str):
     label.style().polish(label)
 
 
+def floating_scroll_qss() -> str:
+    """A thin scroll bar on a see-through background, for popups."""
+    return ("QScrollArea { background: transparent; } QScrollBar:vertical { background: transparent; width: 8px; }"
+            f"QScrollBar::handle:vertical {{ background: {theme.colors.border}; border-radius: 4px; min-height: 24px; }}"
+            "QScrollBar::add-line, QScrollBar::sub-line { height: 0; }"
+            "QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }")
+
+
 _ASSETS = (Path(__file__).parent / "assets").as_posix()
 
 _WINDOW_QSS = Template("""

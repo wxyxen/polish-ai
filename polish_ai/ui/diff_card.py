@@ -4,11 +4,11 @@ import html
 import re
 from typing import List, Tuple
 
-from PyQt6.QtCore import QPoint, QRect, Qt, pyqtSignal
+from PyQt6.QtCore import QPoint, QRect, QSize, Qt, pyqtSignal
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QTextBrowser, QVBoxLayout
 
-from polish_ai.ui.theme import FONT_BODY, FONT_SMALL, font, theme
-from polish_ai.ui.widgets import SHADOW, FlatButton, FloatingCard, screen_area
+from polish_ai.ui.theme import FONT_BODY, FONT_SMALL, floating_scroll_qss, font, theme
+from polish_ai.ui.widgets import SHADOW, FlatButton, FloatingCard, keep_inside, usable_area
 
 Piece = Tuple[str, str]  # ("same" | "removed" | "added", text)
 
@@ -95,8 +95,9 @@ class DiffCard(FloatingCard):
         layout.addLayout(bottom)
         theme.changed.connect(self._recolor)
 
-    def show_changes(self, before: str, after: str, popup: QRect):
-        """Opens just below the result bar, or above it if there is no room."""
+    def show_changes(self, before: str, after: str, popup: QRect, above: bool):
+        """Opens beside the result bar, on the side away from your text if there is room."""
+        area = usable_area(popup.center())
         self._before, self._after = before, after
         for button, label in ((self._copy_before, "Copy original"), (self._copy_after, "Copy result")):
             button.icon_name = "copy"
@@ -104,17 +105,16 @@ class DiffCard(FloatingCard):
         self._recolor()
         self._text.document().setTextWidth(self.WIDTH - 32)
         height = int(self._text.document().size().height()) + 4
-        self._text.setFixedSize(self.WIDTH - 18, max(24, min(height, self.MAX_TEXT_HEIGHT)))
+        self._text.setFixedSize(self.WIDTH - 18, max(24, min(height, self.MAX_TEXT_HEIGHT, area.height() - 100)))
         self._text.verticalScrollBar().setValue(0)
         self.adjustSize()
 
-        area = screen_area(popup.center())
-        overlap = 2 * SHADOW - 8
-        y = popup.bottom() - overlap
-        if y + self.height() - SHADOW > area.bottom():
-            y = max(area.top() - SHADOW, popup.top() - self.height() + overlap)
-        x = max(area.left(), min(popup.left(), area.right() - self.width()))
-        self.move(QPoint(x, y))
+        size = self.size() - QSize(2 * SHADOW, 2 * SHADOW)
+        over, under = popup.top() - 8 - size.height(), popup.bottom() + 8
+        fits_over, fits_under = over >= area.top(), under + size.height() <= area.bottom()
+        above = fits_over if above else fits_over and not fits_under
+        card = keep_inside(QRect(QPoint(popup.left(), over if above else under), size), area)
+        self.move(card.topLeft() - QPoint(SHADOW, SHADOW))
         self.fade_in()
 
     def _recolor(self):
@@ -122,10 +122,7 @@ class DiffCard(FloatingCard):
         self._title.setStyleSheet(f"color: {c.muted}")
         self._text.setStyleSheet(
             f"QTextBrowser {{ background: transparent; color: {c.text}; }}"
-            "QScrollBar:vertical { background: transparent; width: 8px; }"
-            f"QScrollBar::handle:vertical {{ background: {c.border}; border-radius: 4px; min-height: 24px; }}"
-            "QScrollBar::add-line, QScrollBar::sub-line { height: 0; }"
-            "QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }")
+            + floating_scroll_qss())
         self._text.setHtml(to_html(compare(self._before, self._after)))
 
     def _copy(self, button: FlatButton, text: str):
