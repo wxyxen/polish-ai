@@ -24,6 +24,7 @@ class APIClient:
     def __init__(self, base_url: str = "https://openrouter.ai/api/v1", api_key: str = ""):
         self.base_url = self._normalize_base_url(base_url)
         self.api_key = self._clean_api_key(api_key)
+        self._session = requests.Session()  # Keeps the connection open, so later requests start faster
 
     def update(self, base_url: str, api_key: str):
         self.base_url = self._normalize_base_url(base_url)
@@ -80,7 +81,7 @@ class APIClient:
 
         try:
             # 5s to establish connection, 15s to read response
-            resp = requests.get(models_url, headers=headers, timeout=(5.0, 15.0))
+            resp = self._session.get(models_url, headers=headers, timeout=(5.0, 15.0))
             if resp.status_code == 401:
                 return False, "Authentication Failed (401): Please verify your API Key.", []
             if resp.status_code == 403:
@@ -151,15 +152,15 @@ class APIClient:
                 {"role": "user", "content": text}
             ],
             "temperature": temperature,
-            "max_tokens": max_tokens
+            "max_tokens": max(max_tokens, min(len(text), 16000))  # Long texts need room for a long answer
         }
 
         try:
-            resp = requests.post(endpoint, headers=headers, json=payload, timeout=(5.0, 30.0))
+            resp = self._session.post(endpoint, headers=headers, json=payload, timeout=(5.0, 60.0))
             if resp.status_code == 401:
                 return False, "Authentication Failed (401): Invalid API Key."
             if resp.status_code == 429:
-                return False, "Rate limit exceeded (429) or insufficient credits."
+                return False, "Too many requests, or your AI account is out of credit (429)."
             if resp.status_code != 200:
                 err_detail = resp.text
                 try:
@@ -175,26 +176,39 @@ class APIClient:
             if not choices:
                 return False, "API returned empty response choices."
 
-            message = choices[0].get("message", {})
-            content = message.get("content", "")
-            
-            # Clean any accidental outer markdown quotes if the model wrapped the entire text
-            cleaned = content.strip()
-            if cleaned.startswith("```") and cleaned.endswith("```"):
-                lines = cleaned.splitlines()
-                if len(lines) >= 3:
-                    cleaned = "\n".join(lines[1:-1]).strip()
-            elif (cleaned.startswith('"') and cleaned.endswith('"')) or (cleaned.startswith('“') and cleaned.endswith('”')):
-                if not (text.strip().startswith('"') or text.strip().startswith('“')):
-                    cleaned = cleaned[1:-1].strip()
+            if choices[0].get("finish_reason") == "length":
+                return False, "The answer was cut off because the text is too long. Nothing was changed. Try a shorter piece."
+
+            content = (choices[0].get("message") or {}).get("content") or ""
+            cleaned = self._clean_answer(content, text)
+            if not cleaned.strip():
+                return False, "The AI returned an empty answer. Nothing was changed."
 
             return True, cleaned
 
         except requests.exceptions.ConnectTimeout:
             return False, "Connection timed out reaching API endpoint."
         except requests.exceptions.ReadTimeout:
-            return False, "Request timed out (30s) waiting for model completion."
+            return False, "Request took longer than 60 seconds. Try again, or pick a faster model."
         except requests.exceptions.ConnectionError:
             return False, "Network connection error. Check your internet connection."
         except Exception as e:
             return False, f"Unexpected error: {str(e)[:150]}"
+
+    @staticmethod
+    def _clean_answer(content: str, source: str) -> str:
+        """Removes wrappers the model added, and keeps the source's outer spaces and line breaks."""
+        core = source.strip()
+        cleaned = content.strip()
+        if cleaned.startswith("```") and cleaned.endswith("```") and not core.startswith("```"):
+            lines = cleaned.splitlines()
+            if len(lines) >= 3:
+                cleaned = "\n".join(lines[1:-1]).strip()
+        elif len(cleaned) > 1 and (cleaned[0], cleaned[-1]) in (('"', '"'), ("\u201c", "\u201d")):
+            if not core.startswith(('"', "\u201c")):
+                cleaned = cleaned[1:-1].strip()
+        if not cleaned:
+            return ""
+        lead = source[:len(source) - len(source.lstrip())]
+        tail = source[len(source.rstrip()):]
+        return lead + cleaned + tail

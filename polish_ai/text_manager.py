@@ -1,217 +1,143 @@
+"""Reads the selected text from other apps and puts results back safely.
+
+Rules: keys are only sent to the window the text came from, the selection is checked
+again before it is replaced, and whatever was on the clipboard is given back.
+"""
+import re
 import time
-import ctypes
-from typing import Optional, Dict, Any, List, Tuple
-import win32clipboard
-import win32con
+from dataclasses import dataclass
+from typing import List, Optional
 
-user32 = ctypes.windll.user32
+from polish_ai import winapi
 
-VK_CONTROL = 0x11
-VK_SHIFT = 0x10
-VK_MENU = 0x12  # Alt
-VK_LWIN = 0x5B
-VK_RWIN = 0x5C
-VK_C = 0x43
-VK_V = 0x56
-VK_Z = 0x5A
-KEYEVENTF_KEYUP = 0x0002
+
+@dataclass
+class Target:
+    """Where the text came from, and where the result belongs."""
+    hwnd: int
+    app: str
+    title: str
+    text: str = ""  # Empty when writing from scratch
+
+
+@dataclass
+class UndoRecord:
+    target: Target
+    original: str
+    result: str
+
+
+def _plain_title(title: str) -> str:
+    """Ignores unread counts and unsaved marks, which change on their own."""
+    return re.sub(r"^\s*(\(\d+\+?\)|[*●•])\s*", "", title).strip(" *●•")
+
 
 class TextManager:
+    COPY_TIMEOUT = 0.45
+
     def __init__(self):
-        self.undo_stack: List[Dict[str, Any]] = []
+        self.undo_stack: List[UndoRecord] = []
+        self._saved_clipboard: Optional[winapi.Snapshot] = None
+        self._our_sequence = 0
 
-    def get_clipboard_text(self) -> str:
-        """Safely reads Unicode text from Windows clipboard."""
-        for _ in range(5):
-            try:
-                win32clipboard.OpenClipboard()
-                if win32clipboard.IsClipboardFormatAvailable(win32clipboard.CF_UNICODETEXT):
-                    data = win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT)
-                    return data or ""
-                return ""
-            except Exception:
-                time.sleep(0.02)
-            finally:
-                try:
-                    win32clipboard.CloseClipboard()
-                except Exception:
-                    pass
-        return ""
-
-    def set_clipboard_text(self, text: str) -> bool:
-        """Safely writes Unicode text to Windows clipboard."""
-        for _ in range(5):
-            try:
-                win32clipboard.OpenClipboard()
-                win32clipboard.EmptyClipboard()
-                win32clipboard.SetClipboardData(win32clipboard.CF_UNICODETEXT, text)
-                return True
-            except Exception:
-                time.sleep(0.02)
-            finally:
-                try:
-                    win32clipboard.CloseClipboard()
-                except Exception:
-                    pass
-        return False
-
-    def release_all_modifiers(self):
-        """Releases Alt, Ctrl, Shift, Win keys so they don't corrupt keystrokes."""
-        for vk in [VK_MENU, VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN]:
-            user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
-        time.sleep(0.02)
+    def current_target(self) -> Target:
+        hwnd = winapi.foreground_window()
+        return Target(hwnd, winapi.app_name(hwnd), winapi.window_title(hwnd))
 
     @staticmethod
-    def get_foreground_window() -> int:
+    def activate(hwnd: int):
+        """Brings the window the text came from back to the front."""
         import win32gui
-        try:
-            return int(win32gui.GetForegroundWindow())
-        except Exception:
-            return 0
-
-    @staticmethod
-    def activate_target_window(hwnd: int):
-        """Restores and brings target application window to front without activating menu mode."""
-        import win32gui
-        import win32con
-        if not hwnd or hwnd <= 0 or not win32gui.IsWindow(hwnd):
+        if not hwnd or not win32gui.IsWindow(hwnd):
             return
         try:
-            if win32gui.IsIconic(hwnd):
-                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-            else:
-                win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
-
-            # SwitchToThisWindow brings window to front without poisoning with Alt/VK_MENU
-            user32.SwitchToThisWindow(hwnd, True)
-            try:
-                win32gui.BringWindowToTop(hwnd)
-                win32gui.SetForegroundWindow(hwnd)
-            except Exception:
-                pass
+            win32gui.SetForegroundWindow(hwnd)
         except Exception as e:
-            print(f"Error activating window {hwnd}: {e}")
+            print(f"Could not return to the window: {e}")
 
-    def simulate_copy(self):
-        """Simulates Ctrl+C keystroke."""
-        self.release_all_modifiers()
-        time.sleep(0.02)
-        try:
-            import keyboard
-            keyboard.send("ctrl+c")
-        except Exception:
-            user32.keybd_event(VK_CONTROL, 0, 0, 0)
-            user32.keybd_event(VK_C, 0, 0, 0)
-            time.sleep(0.03)
-            user32.keybd_event(VK_C, 0, KEYEVENTF_KEYUP, 0)
-            user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+    # --- Reading ---
 
-    def simulate_paste(self):
-        """Simulates Ctrl+V keystroke using SendInput."""
-        self.release_all_modifiers()
-        time.sleep(0.02)
-        try:
-            import keyboard
-            keyboard.send("ctrl+v")
-        except Exception:
-            user32.keybd_event(VK_CONTROL, 0, 0, 0)
-            user32.keybd_event(VK_V, 0, 0, 0)
-            time.sleep(0.04)
-            user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
-            user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
-
-    def simulate_undo(self):
-        """Simulates Ctrl+Z keystroke using SendInput."""
-        self.release_all_modifiers()
-        time.sleep(0.02)
-        try:
-            import keyboard
-            keyboard.send("ctrl+z")
-        except Exception:
-            user32.keybd_event(VK_CONTROL, 0, 0, 0)
-            user32.keybd_event(VK_Z, 0, 0, 0)
-            time.sleep(0.03)
-            user32.keybd_event(VK_Z, 0, KEYEVENTF_KEYUP, 0)
-            user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
-
-    def capture_selected_text(self) -> Tuple[Optional[str], str]:
-        """
-        Grabs currently selected text by sending Ctrl+C.
-        Returns (selected_text, backup_clipboard_text).
-        If no text was selected, returns (None, backup_clipboard_text).
-        """
-        backup = self.get_clipboard_text()
-        
-        # Empty clipboard or place sentinel to ensure we detect fresh copy
-        sentinel = f"__POLISH_AI_EMPTY_{time.time()}__"
-        self.set_clipboard_text(sentinel)
-
-        time.sleep(0.02)
-        self.simulate_copy()
-
-        # Poll for new content
-        start = time.time()
-        selected = None
-        while time.time() - start < 0.28:
-            curr = self.get_clipboard_text()
-            if curr != sentinel:
-                selected = curr
-                break
-            time.sleep(0.02)
-
-        if not selected or selected == sentinel:
-            # Nothing was selected, restore backup
-            self.set_clipboard_text(backup)
-            return None, backup
-
-        return selected, backup
-
-    def replace_selection_with_text(self, new_text: str, backup_to_restore: Optional[str] = None):
-        """Copies new_text to clipboard and sends Ctrl+V."""
-        self.set_clipboard_text(new_text)
-        time.sleep(0.03)
-        self.simulate_paste()
-
-        if backup_to_restore is not None:
-            # Wait a moment for target app to consume paste before restoring
-            time.sleep(0.2)
-            self.set_clipboard_text(backup_to_restore)
-
-    def record_polish(self, original_text: str, polished_text: str):
-        """Pushes a record onto the undo stack."""
-        self.undo_stack.append({
-            "original": original_text,
-            "polished": polished_text,
-            "timestamp": time.time()
-        })
-        # Keep maximum 50 history entries
-        if len(self.undo_stack) > 50:
-            self.undo_stack.pop(0)
-
-    def undo_last(self, restore_method: str = "ctrl_z") -> Optional[str]:
-        """
-        Reverts the last polish.
-        Returns the restored original text, or None if stack is empty.
-        """
-        if not self.undo_stack:
+    def read_selection(self, hwnd: int) -> Optional[str]:
+        """Returns the selected text in this window, or None. The clipboard is left as it was."""
+        if winapi.foreground_window() != hwnd:
+            return None
+        saved = winapi.clipboard_snapshot()
+        if saved is None:
+            return None
+        before = winapi.clipboard_sequence()
+        if not winapi.send_ctrl("c"):
             return None
 
-        last_item = self.undo_stack.pop()
-        original = last_item["original"]
+        deadline = time.monotonic() + self.COPY_TIMEOUT
+        while winapi.clipboard_sequence() == before:
+            if time.monotonic() > deadline:
+                return None  # Nothing was copied, so the clipboard was never touched
+            time.sleep(0.01)
 
-        # Put original text into clipboard so the user definitely has it
-        self.set_clipboard_text(original)
+        # Some apps clear the clipboard first and fill it a moment later
+        text, whole_line = "", False
+        for _ in range(10):
+            time.sleep(0.02)
+            copied = winapi.clipboard_snapshot() or {}
+            text = winapi.text_from(copied)
+            if text:
+                whole_line = winapi.is_whole_line_copy(copied)
+                break
+        winapi.clipboard_write(saved)
+        return text if text.strip() and not whole_line else None
 
-        if restore_method == "ctrl_z":
-            time.sleep(0.03)
-            self.simulate_undo()
-        else:
-            time.sleep(0.03)
-            self.simulate_paste()
+    # --- Writing ---
 
-        return original
+    def still_in_place(self, target: Target) -> bool:
+        """True if the result would land exactly where the request was made."""
+        if winapi.foreground_window() != target.hwnd:
+            return False
+        if target.text:
+            return self.read_selection(target.hwnd) == target.text
+        return _plain_title(winapi.window_title(target.hwnd)) == _plain_title(target.title)
 
-    def get_last_record(self) -> Optional[Dict[str, Any]]:
-        if self.undo_stack:
-            return self.undo_stack[-1]
-        return None
+    def paste(self, target: Target, text: str) -> bool:
+        """Pastes the text. Call restore_clipboard() about a second later."""
+        saved = winapi.clipboard_snapshot()
+        if saved is None or not winapi.clipboard_write(winapi.text_format(text)):
+            return False
+        self._saved_clipboard = saved
+        self._our_sequence = winapi.clipboard_sequence()
+        if winapi.foreground_window() != target.hwnd or not winapi.send_ctrl("v"):
+            self.restore_clipboard()
+            return False
+        self.undo_stack.append(UndoRecord(target, target.text, text))
+        del self.undo_stack[:-50]
+        return True
+
+    def restore_clipboard(self, give_back: bool = True):
+        """Gives back what was on the clipboard, unless something new was copied since."""
+        record = self.last_record()
+        if record and winapi.foreground_window() == record.target.hwnd:
+            # Notepad and others name the window after its text, so the paste may have renamed it
+            record.target.title = winapi.window_title(record.target.hwnd)
+        saved, self._saved_clipboard = self._saved_clipboard, None
+        if give_back and saved is not None and winapi.clipboard_sequence() == self._our_sequence:
+            winapi.clipboard_write(saved)
+
+    def copy(self, text: str) -> bool:
+        """A normal copy the user asked for, so it may appear in Win+V history."""
+        self._saved_clipboard = None
+        return winapi.clipboard_write(winapi.text_format(text), private=False)
+
+    # --- Undo ---
+
+    def last_record(self) -> Optional[UndoRecord]:
+        return self.undo_stack[-1] if self.undo_stack else None
+
+    def undo_last(self, typed_since: bool) -> str:
+        """Returns 'undone', 'moved' (not safe to press Ctrl+Z) or 'empty'."""
+        record = self.last_record()
+        if record is None:
+            return "empty"
+        same_place = (winapi.foreground_window() == record.target.hwnd
+                      and _plain_title(winapi.window_title(record.target.hwnd)) == _plain_title(record.target.title))
+        if typed_since or not same_place or not winapi.send_ctrl("z"):
+            return "moved"
+        self.undo_stack.pop()
+        return "undone"

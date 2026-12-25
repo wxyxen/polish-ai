@@ -1,7 +1,5 @@
 PyQt6>=6.6.0
-keyboard>=0.13.5
 pynput>=1.8.0
 requests>=2.31.0
 pywin32>=306
-pyperclip>=1.8.2
 

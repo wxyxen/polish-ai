@@ -475,8 +475,7 @@ class SettingsWindow(QDialog):
         return widget
 
     def load_values_from_config(self):
-        # Always reload fresh from disk
-        self.config = self.config_manager.load_config()
+        self.config = self.config_manager.config
         cfg = self.config
 
         # Temporarily block signals on combo boxes to prevent cascading event triggers from wiping values
@@ -519,6 +518,9 @@ class SettingsWindow(QDialog):
             p_idx = self.cmb_tone_preset.findText(current_preset)
             if p_idx >= 0:
                 self.cmb_tone_preset.setCurrentIndex(p_idx)
+            # Your own wording for each tone, so switching tones never erases it
+            self._prompt_drafts = dict(prompt_cfg.get("custom_prompts", {}))
+            self._shown_tone = self.cmb_tone_preset.currentText()
             self.txt_system_prompt.setPlainText(prompt_cfg.get("system_prompt", DEFAULT_SYSTEM_PROMPT))
 
             # Shortcuts & UI
@@ -587,9 +589,19 @@ class SettingsWindow(QDialog):
         elif index == 3:  # Ollama Local
             self.txt_base_url.setText("http://localhost:11434/v1")
 
+    def _stash_prompt(self):
+        """Remembers the wording on screen for the tone it belongs to."""
+        text = self.txt_system_prompt.toPlainText().strip()
+        if text and text != TONE_PRESETS.get(self._shown_tone, "").strip():
+            self._prompt_drafts[self._shown_tone] = text
+        else:
+            self._prompt_drafts.pop(self._shown_tone, None)
+
     def _on_tone_preset_changed(self, preset_name: str):
         if preset_name in TONE_PRESETS:
-            self.txt_system_prompt.setPlainText(TONE_PRESETS[preset_name])
+            self._stash_prompt()
+            self._shown_tone = preset_name
+            self.txt_system_prompt.setPlainText(self._prompt_drafts.get(preset_name, TONE_PRESETS[preset_name]))
 
     def _reset_prompt_to_preset(self):
         preset_name = self.cmb_tone_preset.currentText()
@@ -670,7 +682,8 @@ class SettingsWindow(QDialog):
             self.lbl_sandbox_status.setStyleSheet("color: #EF4444; font-weight: bold;")
 
     def _on_save_clicked(self):
-        new_config = {
+        self._stash_prompt()
+        changes = {
             "api": {
                 "base_url": self.txt_base_url.text().strip() or "https://openrouter.ai/api/v1",
                 "api_key": self.txt_api_key.text().strip(),
@@ -692,7 +705,7 @@ class SettingsWindow(QDialog):
             },
             "prompt": {
                 "system_prompt": self.txt_system_prompt.toPlainText().strip() or DEFAULT_SYSTEM_PROMPT,
-                "current_preset": self.cmb_tone_preset.currentText()
+                "current_preset": self.cmb_tone_preset.currentText(),
             },
             "general": {
                 "start_with_windows": self.chk_autostart.isChecked(),
@@ -700,9 +713,14 @@ class SettingsWindow(QDialog):
             }
         }
 
+        new_config = self.config_manager.merged(changes)
+        new_config["prompt"]["custom_prompts"] = dict(self._prompt_drafts)
+        if not new_config["api"]["api_key"]:
+            new_config["api"].pop("api_key_encrypted", None)  # The key was cleared on purpose
         self.config = new_config
         self.config_manager.set_autostart(self.chk_autostart.isChecked())
-        self.config_manager.save_config(new_config)
+        if not self.config_manager.save_config(new_config):
+            QMessageBox.warning(self, "Polish AI", "Your settings could not be saved to disk. They will work until you close the app.")
         self.api_client.update(new_config["api"]["base_url"], new_config["api"]["api_key"])
         self.sig_settings_saved.emit(new_config)
         self.accept()

@@ -1,5 +1,8 @@
+import base64
 import os
 import json
+import shutil
+import time
 from typing import Dict, Any, Optional
 
 DEFAULT_SYSTEM_PROMPT = """You are an expert writing assistant and text polisher.
@@ -49,7 +52,18 @@ CRITICAL RULES:
 3. Match the language, tone, and formatting requested or implied.
 4. Keep the output clean, natural, and directly ready to be inserted into the user's active document or chat."""
 
+CONFIG_VERSION = 2
+
+# Apps where Polish AI never sends keystrokes. In a terminal, Ctrl+C stops the
+# running command and pasted lines are executed; password managers are private.
+DEFAULT_IGNORED_APPS = [
+    "windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe",
+    "openconsole.exe", "wezterm-gui.exe", "alacritty.exe", "mintty.exe", "putty.exe",
+    "1password.exe", "bitwarden.exe", "keepass.exe", "keepassxc.exe",
+]
+
 DEFAULT_CONFIG: Dict[str, Any] = {
+    "version": CONFIG_VERSION,
     "api": {
         "base_url": "https://openrouter.ai/api/v1",
         "api_key": "",
@@ -71,62 +85,149 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "prompt": {
         "system_prompt": DEFAULT_SYSTEM_PROMPT,
-        "current_preset": "Clean & Natural (Default)"
+        "current_preset": "Clean & Natural (Default)",
+        "custom_prompts": {}
+    },
+    "privacy": {
+        "ignored_apps": DEFAULT_IGNORED_APPS
     },
     "general": {
         "start_with_windows": False,
-        "restore_clipboard_after_paste": False
+        "restore_clipboard_after_paste": True
     }
 }
 
+def _copy(value):
+    return json.loads(json.dumps(value))
+
+
+def encrypt_secret(text: str) -> str:
+    """Encrypts with Windows DPAPI: only this Windows account can read it back."""
+    import win32crypt
+    blob = win32crypt.CryptProtectData(text.encode("utf-8"), "Polish AI", None, None, None, 0)
+    return base64.b64encode(blob).decode("ascii")
+
+
+def decrypt_secret(blob: str) -> str:
+    import win32crypt
+    return win32crypt.CryptUnprotectData(base64.b64decode(blob), None, None, None, 0)[1].decode("utf-8")
+
+
 class ConfigManager:
-    def __init__(self):
-        # Store config in standard %APPDATA%/PolishAI/config.json
+    """Loads and saves settings.
+
+    In memory, api.api_key is plain text. On disk only api.api_key_encrypted exists.
+    """
+
+    def __init__(self, config_dir: Optional[str] = None):
         appdata = os.environ.get("APPDATA")
-        if appdata:
-            self.config_dir = os.path.join(appdata, "PolishAI")
-        else:
-            self.config_dir = os.path.expanduser("~/.polish_ai")
-            
+        self.config_dir = (
+            config_dir
+            or os.environ.get("POLISH_AI_HOME")
+            or (os.path.join(appdata, "PolishAI") if appdata else os.path.expanduser("~/.polish_ai"))
+        )
         os.makedirs(self.config_dir, exist_ok=True)
         self.config_path = os.path.join(self.config_dir, "config.json")
+        self.last_good_path = os.path.join(self.config_dir, "config.last-good.json")
+        self.notice = ""  # Something the user should be told after loading
         self.config: Dict[str, Any] = self.load_config()
 
     def load_config(self) -> Dict[str, Any]:
-        if not os.path.exists(self.config_path):
-            config = json.loads(json.dumps(DEFAULT_CONFIG))
+        data = None
+        if os.path.exists(self.config_path):
+            try:
+                data = self._read(self.config_path)
+            except OSError as e:
+                # Locked or unreadable, not damaged: never replace it with defaults.
+                raise RuntimeError(f"Could not open the settings file: {e}") from e
+            except ValueError:
+                damaged = os.path.join(self.config_dir, f"config.damaged-{int(time.time())}.json")
+                os.replace(self.config_path, damaged)
+                self.notice = "Your settings file was damaged, so default settings are in use."
+                try:
+                    data = self._read(self.last_good_path)
+                    self.notice = "Your settings file was damaged. The last good copy was restored."
+                except (OSError, ValueError):
+                    pass
+
+        config = _copy(DEFAULT_CONFIG)
+        if data is None:
             self.save_config(config)
             return config
 
-        try:
-            with open(self.config_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            
-            # Deep merge defaults in case new fields were added
-            config = json.loads(json.dumps(DEFAULT_CONFIG))
-            self._deep_update(config, data)
-            return config
-        except Exception as e:
-            print(f"Error loading config: {e}. Falling back to defaults.")
-            return json.loads(json.dumps(DEFAULT_CONFIG))
+        needs_migration = data.get("version", 1) < CONFIG_VERSION
+        if needs_migration:
+            backup = os.path.join(self.config_dir, "config.v1-backup.json")
+            if not os.path.exists(backup) and os.path.exists(self.config_path):
+                shutil.copy2(self.config_path, backup)
+            self._migrate_v1(data)
+
+        self._deep_update(config, data)
+        blob = config["api"].get("api_key_encrypted", "")
+        if blob and not config["api"].get("api_key"):
+            try:
+                config["api"]["api_key"] = decrypt_secret(blob)
+            except Exception:
+                self.notice = "Your AI key could not be unlocked. Please paste it again in Settings."
+        if needs_migration:
+            self.save_config(config)
+        return config
+
+    @staticmethod
+    def _read(path: str) -> dict:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("settings file is not an object")
+        return data
+
+    @staticmethod
+    def _migrate_v1(data: dict):
+        data["version"] = CONFIG_VERSION
+        # Version 1 overwrote the clipboard by default; version 2 always gives it back.
+        data.setdefault("general", {})["restore_clipboard_after_paste"] = True
+        prompt = data.get("prompt", {})
+        name, text = prompt.get("current_preset", ""), prompt.get("system_prompt", "")
+        if name and text and text.strip() != TONE_PRESETS.get(name, "").strip():
+            prompt.setdefault("custom_prompts", {})[name] = text
 
     def _deep_update(self, target: dict, source: dict):
         for k, v in source.items():
-            if isinstance(v, dict) and k in target and isinstance(target[k], dict):
+            if isinstance(v, dict) and isinstance(target.get(k), dict):
                 self._deep_update(target[k], v)
             else:
                 target[k] = v
 
-    def save_config(self, new_config: Optional[Dict[str, Any]] = None):
+    def merged(self, changes: Dict[str, Any]) -> Dict[str, Any]:
+        """Returns the current settings with changes applied on top."""
+        config = _copy(self.config)
+        self._deep_update(config, changes)
+        return config
+
+    def save_config(self, new_config: Optional[Dict[str, Any]] = None) -> bool:
         if new_config is not None:
-            self.config = json.loads(json.dumps(new_config))
+            self.config = _copy(new_config)
         try:
-            with open(self.config_path, "w", encoding="utf-8") as f:
-                json.dump(self.config, f, indent=2, ensure_ascii=False)
-                f.flush()
-                os.fsync(f.fileno())
+            on_disk = _copy(self.config)
+            key = on_disk["api"].pop("api_key", "")
+            if key:
+                on_disk["api"]["api_key_encrypted"] = encrypt_secret(key)
+            self._write(self.config_path, on_disk)
+            self._write(self.last_good_path, on_disk)
+            return True
         except Exception as e:
             print(f"Error saving config: {e}")
+            return False
+
+    @staticmethod
+    def _write(path: str, data: dict):
+        """Writes a temporary file, then swaps it in, so a crash can't leave half a file."""
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
 
     def get_effective_model(self) -> str:
         api_cfg = self.config.get("api", {})

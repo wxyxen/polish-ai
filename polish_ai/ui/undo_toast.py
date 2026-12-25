@@ -8,7 +8,7 @@ from PyQt6.QtGui import QCursor, QFont, QGuiApplication
 
 class UndoToast(QWidget):
     sig_undo_clicked = pyqtSignal()
-    sig_copy_original_clicked = pyqtSignal()
+    sig_copy_clicked = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -21,7 +21,7 @@ class UndoToast(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
 
-        self._duration_seconds = 7
+        self._copy_text = ""
         self._auto_hide_timer = QTimer(self)
         self._auto_hide_timer.setSingleShot(True)
         self._auto_hide_timer.timeout.connect(self.hide_toast)
@@ -129,13 +129,21 @@ class UndoToast(QWidget):
         except Exception as e:
             print(f"[UndoToast] win32 style error: {e}")
 
-    def show_toast(self, cursor_x: int, cursor_y: int, undo_shortcut: str = "Ctrl+Alt+Z", duration_seconds: int = 7):
-        self._duration_seconds = duration_seconds
-        if undo_shortcut:
-            self.btn_undo.setText(f"⎌ Undo ({undo_shortcut.upper()})")
-        else:
-            self.btn_undo.setText("⎌ Undo")
-
+    def show_message(self, cursor_x: int, cursor_y: int, text: str, color: str = "#F4F4F5",
+                     undo_label: str = "", copy_label: str = "", copy_text: str = "", duration_seconds: int = 7):
+        """Shows a message near the cursor, with only the buttons that make sense for it."""
+        self.lbl_status.setText(text)
+        self.lbl_status.setStyleSheet(
+            f"color: {color}; font-weight: 600; font-size: 13px; border: none; background: transparent;")
+        long_text = self.lbl_status.fontMetrics().horizontalAdvance(text) > 360
+        self.lbl_status.setWordWrap(long_text)
+        self.lbl_status.setMinimumWidth(360 if long_text else 0)
+        self.btn_undo.setVisible(bool(undo_label))
+        self.btn_undo.setText(undo_label)
+        self.btn_copy.setVisible(bool(copy_label))
+        self.btn_copy.setText(copy_label)
+        self._copy_text = copy_text
+        self.layout().activate()
         self.adjustSize()
 
         # Place toast near the cursor or bottom-right
@@ -161,19 +169,13 @@ class UndoToast(QWidget):
         self._auto_hide_timer.start(duration_seconds * 1000)
 
     def _on_undo_click(self):
-        self._auto_hide_timer.stop()
         self.sig_undo_clicked.emit()
-        self.lbl_status.setText("✓ Reverted")
-        self.lbl_status.setStyleSheet("color: #EAB308; font-weight: 600; font-size: 13px; border: none; background: transparent;")
-        self.btn_undo.setEnabled(False)
-        QTimer.singleShot(1000, self.hide_toast)
 
     def _on_copy_click(self):
-        self.sig_copy_original_clicked.emit()
-        self.btn_copy.setText("✓ Copied!")
-        QTimer.singleShot(1500, lambda: self.btn_copy.setText("📋 Copy Original"))
+        self.sig_copy_clicked.emit(self._copy_text)
+        self.btn_copy.setText("Copied")
+        self._auto_hide_timer.start(1500)
 
     def hide_toast(self):
         self._auto_hide_timer.stop()
         self.hide()
-

@@ -1,13 +1,15 @@
 import sys
 import os
 import ctypes
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 
 from polish_ai.app import PolishAIApp
 
 SINGLE_INSTANCE_SERVER_NAME = "polish_ai_single_instance_socket"
+if os.environ.get("POLISH_AI_HOME"):  # Separate settings folder for testing
+    SINGLE_INSTANCE_SERVER_NAME += "_test"
 
 def main():
     # Set Windows AppUserModelID so Windows notifications and Taskbar say "Polish AI" instead of "Python"
@@ -42,7 +44,11 @@ def main():
     QLocalServer.removeServer(SINGLE_INSTANCE_SERVER_NAME)
     server.listen(SINGLE_INSTANCE_SERVER_NAME)
 
-    polish_app = PolishAIApp(app)
+    try:
+        polish_app = PolishAIApp(app)
+    except RuntimeError as e:
+        QMessageBox.critical(None, "Polish AI", str(e))
+        sys.exit(1)
 
     def on_new_connection():
         client_sock = server.nextPendingConnection()
