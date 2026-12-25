@@ -52,7 +52,7 @@ CRITICAL RULES:
 3. Match the language, tone, and formatting requested or implied.
 4. Keep the output clean, natural, and directly ready to be inserted into the user's active document or chat."""
 
-CONFIG_VERSION = 2
+CONFIG_VERSION = 3
 
 # Apps where Polish AI never sends keystrokes. In a terminal, Ctrl+C stops the
 # running command and pasted lines are executed; password managers are private.
@@ -83,11 +83,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "undo_toast_duration_seconds": 7,
         "sound_feedback": False
     },
-    "prompt": {
-        "system_prompt": DEFAULT_SYSTEM_PROMPT,
-        "current_preset": "Clean & Natural (Default)",
-        "custom_prompts": {}
-    },
+    "actions": [],  # Only your changes; see actions.py
     "privacy": {
         "ignored_apps": DEFAULT_IGNORED_APPS
     },
@@ -158,10 +154,12 @@ class ConfigManager:
 
         needs_migration = data.get("version", 1) < CONFIG_VERSION
         if needs_migration:
-            backup = os.path.join(self.config_dir, "config.v1-backup.json")
+            backup = os.path.join(self.config_dir, f"config.v{data.get('version', 1)}-backup.json")
             if not os.path.exists(backup) and os.path.exists(self.config_path):
                 shutil.copy2(self.config_path, backup)
-            self._migrate_v1(data)
+            if data.get("version", 1) < 2:
+                self._migrate_v1(data)
+            self._migrate_v2(data)
 
         self._deep_update(config, data)
         blob = config["api"].get("api_key_encrypted", "")
@@ -184,13 +182,30 @@ class ConfigManager:
 
     @staticmethod
     def _migrate_v1(data: dict):
-        data["version"] = CONFIG_VERSION
         # Version 1 overwrote the clipboard by default; version 2 always gives it back.
         data.setdefault("general", {})["restore_clipboard_after_paste"] = True
         prompt = data.get("prompt", {})
         name, text = prompt.get("current_preset", ""), prompt.get("system_prompt", "")
         if name and text and text.strip() != TONE_PRESETS.get(name, "").strip():
             prompt.setdefault("custom_prompts", {})[name] = text
+
+    @staticmethod
+    def _migrate_v2(data: dict):
+        """Tone presets became actions. Wording you wrote moves to the matching action."""
+        data["version"] = CONFIG_VERSION
+        prompt = data.pop("prompt", {})
+        wording = {}
+        for tone, action_id in (("Professional & Executive", "professional"), ("Casual & Friendly", "friendly"),
+                                ("Concise & Direct", "shorten"), ("Fix Grammar & Typos Only", "grammar")):
+            text = prompt.get("custom_prompts", {}).get(tone, "")
+            if text.strip():
+                wording[action_id] = text
+        # Whatever Polish did until now, it keeps doing
+        active = prompt.get("system_prompt", "")
+        if active.strip() and active.strip() != DEFAULT_SYSTEM_PROMPT.strip():
+            wording["polish"] = active
+        order = ("polish", "shorten", "translate", "grammar", "professional", "friendly")
+        data.setdefault("actions", [{"id": i, **({"prompt": wording[i]} if i in wording else {})} for i in order])
 
     def _deep_update(self, target: dict, source: dict):
         for k, v in source.items():

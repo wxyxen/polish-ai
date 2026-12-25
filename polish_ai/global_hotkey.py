@@ -1,7 +1,7 @@
 """System-wide shortcuts, using the Windows feature made for them."""
 import ctypes
 from ctypes import wintypes
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from PyQt6.QtCore import QAbstractNativeEventFilter, QCoreApplication, QObject, pyqtSignal
 
@@ -37,6 +37,23 @@ def parse_shortcut(text: str) -> Optional[Tuple[int, int]]:
     return mods, key
 
 
+def shortcut_text(mods: int, vk: int) -> str:
+    """(3, 0x50) -> 'ctrl+alt+p'. Empty if that key can't be used."""
+    names = [name for name, bit in (("ctrl", 2), ("alt", 1), ("shift", 4), ("win", 8)) if mods & bit]
+    if 0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A:
+        names.append(chr(vk).lower())
+    elif 0x70 <= vk <= 0x87:
+        names.append(f"f{vk - 0x6F}")
+    else:
+        names.append(next((name for name, code in _KEYS.items() if code == vk), "?"))
+    text = "+".join(names)
+    return text if parse_shortcut(text) else ""
+
+
+def pretty(shortcut: str) -> str:
+    return " + ".join(part.strip().capitalize() for part in shortcut.split("+")) if shortcut else ""
+
+
 class _Filter(QAbstractNativeEventFilter):
     def __init__(self, callback):
         super().__init__()
@@ -51,44 +68,46 @@ class _Filter(QAbstractNativeEventFilter):
 
 
 class HotkeyManager(QObject):
-    sig_polish_requested = pyqtSignal()
-    sig_undo_requested = pyqtSignal()
+    sig_pressed = pyqtSignal(str)  # The name it was registered under
 
     def __init__(self):
         super().__init__()
-        self._actions: Dict[int, pyqtSignal] = {}
+        self._names: Dict[int, str] = {}
         self._next_id = 1
         self._filter = _Filter(self._on_hotkey)
         QCoreApplication.instance().installNativeEventFilter(self._filter)
 
-    def register_shortcuts(self, polish_shortcut: str, undo_shortcut: str) -> List[str]:
-        """Registers both. Returns a plain-English line for each one that failed."""
+    def register(self, shortcuts: Iterable[Tuple[str, str]]) -> List[str]:
+        """Takes (name, shortcut) pairs and replaces all earlier ones.
+        Returns a plain-English line for each one that failed."""
         self.unregister_all()
-        problems = []
-        for text, signal in ((polish_shortcut, self.sig_polish_requested), (undo_shortcut, self.sig_undo_requested)):
-            text = text.strip()
-            if not text:
+        problems, taken = [], set()
+        for name, text in shortcuts:
+            if not text.strip():
                 continue
             parsed = parse_shortcut(text)
             if parsed is None:
-                problems.append(f"{text.upper()} is not a usable shortcut.")
-                continue
-            hotkey_id = self._next_id
-            self._next_id += 1
-            if user32.RegisterHotKey(None, hotkey_id, parsed[0] | _NO_REPEAT, parsed[1]):
-                self._actions[hotkey_id] = signal
+                problems.append(f"{pretty(text)} is not a usable shortcut.")
+            elif parsed in taken:
+                problems.append(f"{pretty(text)} is set twice in Polish AI.")
             else:
-                problems.append(f"{text.upper()} is already used by another app.")
+                hotkey_id = self._next_id
+                self._next_id += 1
+                if user32.RegisterHotKey(None, hotkey_id, parsed[0] | _NO_REPEAT, parsed[1]):
+                    self._names[hotkey_id] = name
+                    taken.add(parsed)
+                else:
+                    problems.append(f"{pretty(text)} is already used by another app.")
         return problems
 
     def _on_hotkey(self, hotkey_id: int) -> bool:
-        signal = self._actions.get(hotkey_id)
-        if signal is None:
+        name = self._names.get(hotkey_id)
+        if name is None:
             return False
-        signal.emit()
+        self.sig_pressed.emit(name)
         return True
 
     def unregister_all(self):
-        for hotkey_id in self._actions:
+        for hotkey_id in self._names:
             user32.UnregisterHotKey(None, hotkey_id)
-        self._actions.clear()
+        self._names.clear()

@@ -14,6 +14,7 @@ IN_ROW = 3  # Actions shown directly; the rest are under "More"
 
 class Popup(FloatingCard):
     sig_action = pyqtSignal(str)
+    sig_command = pyqtSignal()  # Open the command bar
     sig_cancel = pyqtSignal()
     sig_undo = pyqtSignal()
     sig_retry = pyqtSignal()
@@ -40,6 +41,12 @@ class Popup(FloatingCard):
         self._hide_timer = QTimer(self, singleShot=True, timeout=self.dismiss)
         self._expand_timer = QTimer(self, singleShot=True, interval=160, timeout=self._expand)
         self._collapse_timer = QTimer(self, singleShot=True, interval=450, timeout=self._collapse)
+
+    def set_actions(self, actions: List[Action]):
+        """The first one is the default. Takes effect the next time the button appears."""
+        self._actions = actions
+        if self.state in ("button", "menu"):
+            self.dismiss()
 
     # --- States ---
 
@@ -249,6 +256,9 @@ class Popup(FloatingCard):
                 button = FlatButton(action.icon, action.name)
                 button.clicked.connect(lambda _, a=action.id: self.sig_action.emit(a))
                 column.addWidget(button)
+            command = FlatButton("pen", "Type a command")
+            command.clicked.connect(lambda: self.sig_command.emit())
+            column.addWidget(command)
             self._stack.addWidget(self._extra)
         self._place()
         self.update()

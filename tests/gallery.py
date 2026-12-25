@@ -10,11 +10,11 @@ from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtGui import QColor, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication
 
-from polish_ai.actions import all_actions
+from polish_ai.actions import load_actions
 from polish_ai.api_client import APIClient
 from polish_ai.config import ConfigManager
 from polish_ai.ui.diff_card import DiffCard
-from polish_ai.ui.glassy_prompt_bar import GlassyPromptBar
+from polish_ai.ui.command_bar import CommandBar
 from polish_ai.ui.popup import Popup
 from polish_ai.ui.settings_window import SettingsWindow
 from polish_ai.ui.theme import font, theme
@@ -35,7 +35,7 @@ def shot(widget):
     shots.append(widget.grab())
 
 
-p = Popup(all_actions())
+p = Popup(load_actions({}))
 at = QPoint(500, 400)
 p.show_button(at, 0); shot(p)
 p._expand(); shot(p)
@@ -49,7 +49,13 @@ d = DiffCard()
 d.show_changes("i wants to say that we are happy with this results and will schedule next meet on monday.\nthanks",
                "I want to say that we are happy with these results and will schedule our next meeting on Monday.\n\nThanks!", p.geometry())
 shot(d)
-b = GlassyPromptBar(); b.show_prompt_bar(0, 500, 400); shot(b)
+text = "i wants to say that we are happy with this results and will schedule next meet on monday"
+acts = load_actions({}); acts[1].shortcut = "ctrl+alt+s"
+b = CommandBar()
+b.open(at, acts, ""); shot(b)
+b.open(at, acts, text); shot(b)
+b.open(at, acts, text); b.input.setText("translate to Spanish"); b._refresh(); shot(b)
+b.open(at, acts, text); b.input.setText("pro"); b._refresh(); shot(b)
 t = SystemTrayIcon(); t.menu.popup(at); shot(t.menu); t.menu.hide()
 
 ratio = shots[0].devicePixelRatio()
@@ -67,7 +73,8 @@ sheet.save(os.path.join(folder, f"popups-{mode}-{ratio:g}.png"))
 m = ConfigManager()
 w = SettingsWindow(m, APIClient())
 w.show(); app.processEvents()
-for i in (0, 2):
+w.load_values_from_config()
+for i in (1, 2):
     w.tabs.setCurrentIndex(i); app.processEvents()
     w.grab().save(os.path.join(folder, f"settings{i}-{mode}-{ratio:g}.png"))
 os._exit(0)

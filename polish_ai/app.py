@@ -1,6 +1,6 @@
 from dataclasses import dataclass
-from typing import Optional, Set
-from PyQt6.QtCore import QObject, QPoint, QTimer, pyqtSlot, QThread, pyqtSignal
+from typing import List, Optional, Set
+from PyQt6.QtCore import QObject, QPoint, QTimer, pyqtSlot
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QCursor
 
@@ -10,10 +10,11 @@ from polish_ai import winapi
 from polish_ai.text_manager import Target, TextManager
 from polish_ai.global_hotkey import HotkeyManager
 from polish_ai.mouse_hook import MouseHookManager
-from polish_ai.actions import all_actions, get_action, prompt_for
+from polish_ai.actions import load_actions, prompt_for, prompt_for_command, usable_actions
+from polish_ai.worker import AIWorker
 from polish_ai.ui.diff_card import DiffCard
 from polish_ai.ui.popup import Popup
-from polish_ai.ui.glassy_prompt_bar import GlassyPromptBar
+from polish_ai.ui.command_bar import CommandBar
 from polish_ai.ui.settings_window import SettingsWindow
 from polish_ai.ui.tray_icon import SystemTrayIcon
 
@@ -25,23 +26,6 @@ class Request:
     prompt: str
     working: str
     done: str
-
-
-class AIWorker(QThread):
-    """Runs one AI request in the background."""
-    sig_done = pyqtSignal(int, bool, str)  # request number, success, result or error
-
-    def __init__(self, request_id: int, call):
-        super().__init__()
-        self.request_id = request_id
-        self._call = call
-
-    def run(self):
-        try:
-            success, result = self._call()
-        except Exception as e:
-            success, result = False, f"Unexpected error: {str(e)[:150]}"
-        self.sig_done.emit(self.request_id, success, result)
 
 
 class PolishAIApp(QObject):
@@ -62,17 +46,18 @@ class PolishAIApp(QObject):
         self.mouse_hook = MouseHookManager()
 
         # UI Components
-        self.popup = Popup(all_actions())
+        self.popup = Popup(usable_actions(cfg))
         self.diff_card = DiffCard()
-        self.glassy_prompt_bar = GlassyPromptBar()
+        self.command_bar = CommandBar()
         self.tray_icon = SystemTrayIcon()
         self.settings_window = SettingsWindow(self.config_manager, self.api_client)
 
         # State tracking
         self.is_polishing = False
         self._request_id = 0
+        self._recording = False
         self._request: Optional[Request] = None
-        self._prompt_target: Optional[Target] = None
+        self._bar_target: Optional[Target] = None
         self._workers: Set[AIWorker] = set()
 
         self._setup_connections()
@@ -81,6 +66,8 @@ class PolishAIApp(QObject):
     def _setup_connections(self):
         # Settings
         self.settings_window.sig_settings_saved.connect(self._on_settings_saved)
+        self.settings_window.sig_actions_changed.connect(self._on_actions_changed)
+        self.settings_window.sig_recording.connect(self._on_recording)
 
         # Tray Icon
         self.tray_icon.sig_open_settings.connect(self.show_settings)
@@ -90,8 +77,7 @@ class PolishAIApp(QObject):
         self.tray_icon.sig_quit_app.connect(self.quit_app)
 
         # Global Hotkeys
-        self.hotkey_manager.sig_polish_requested.connect(self.trigger_polish)
-        self.hotkey_manager.sig_undo_requested.connect(self._undo_by_shortcut)
+        self.hotkey_manager.sig_pressed.connect(self._on_hotkey)
 
         # Mouse & Keyboard Hook
         self.mouse_hook.sig_selection_detected.connect(self._on_selection_detected)
@@ -100,6 +86,7 @@ class PolishAIApp(QObject):
 
         # Popup and changes card
         self.popup.sig_action.connect(self.run_action)
+        self.popup.sig_command.connect(self.open_command_bar)
         self.popup.sig_cancel.connect(self._cancel)
         self.popup.sig_undo.connect(self.trigger_undo)
         self.popup.sig_retry.connect(self._retry)
@@ -108,8 +95,10 @@ class PolishAIApp(QObject):
         self.popup.sig_copy.connect(self.text_manager.copy)
         self.diff_card.sig_copy.connect(self.text_manager.copy)
 
-        # Glassy Prompt Bar events
-        self.glassy_prompt_bar.sig_prompt_submitted.connect(self._on_prompt_submitted)
+        # Command bar
+        self.command_bar.sig_action.connect(self._on_bar_action)
+        self.command_bar.sig_command.connect(self._on_bar_command)
+        self.command_bar.sig_cancelled.connect(lambda: TextManager.activate(self._bar_target.hwnd))
 
     def _init_services(self):
         cfg = self.config_manager.config
@@ -117,7 +106,7 @@ class PolishAIApp(QObject):
         polish_key = sc.get("polish", "ctrl+alt+p")
         undo_key = sc.get("undo", "ctrl+alt+z")
 
-        self._register_shortcuts()
+        self._register_and_warn()
         self.tray_icon.update_shortcut_labels(polish_key, undo_key)
 
         # Start mouse hook
@@ -134,13 +123,49 @@ class PolishAIApp(QObject):
     def _warn(self, text: str):
         self.tray_icon.showMessage("Polish AI", text, SystemTrayIcon.MessageIcon.Warning, 8000)
 
-    def _register_shortcuts(self):
-        sc = self.config_manager.config.get("shortcuts", {})
-        problems = self.hotkey_manager.register_shortcuts(
-            sc.get("polish", "ctrl+alt+p"), sc.get("undo", "ctrl+alt+z"))
+    def _register_shortcuts(self) -> List[str]:
+        """Returns a plain-English line for each shortcut that does not work."""
+        cfg = self.config_manager.config
+        if not self.tray_icon.action_shortcuts.isChecked():
+            self.hotkey_manager.unregister_all()
+            return []
+        sc = cfg.get("shortcuts", {})
+        return self.hotkey_manager.register(
+            [("command", sc.get("polish", "ctrl+alt+p")), ("undo", sc.get("undo", "ctrl+alt+z"))]
+            + [(f"action:{a.id}", a.shortcut) for a in load_actions(cfg) if a.prompt.strip()])
+
+    def _register_and_warn(self):
+        problems = self._register_shortcuts()
         if problems:
             text = " ".join(problems) + " Choose another in Settings."
             QTimer.singleShot(0, lambda: self._warn(text))
+
+    def _on_actions_changed(self):
+        self.popup.set_actions(usable_actions(self.config_manager.config))
+        self.settings_window.actions_page.show_problems(self._register_shortcuts())
+        if self._recording:  # Still choosing keys, so they must not fire yet
+            self.hotkey_manager.unregister_all()
+
+    def _on_recording(self, recording: bool):
+        self._recording = recording
+        if recording:
+            self.hotkey_manager.unregister_all()
+        else:
+            self._register_shortcuts()
+
+    @pyqtSlot(str)
+    def _on_hotkey(self, name: str):
+        if name == "undo":
+            self._undo_by_shortcut()
+        elif name == "command" and self.command_bar.isVisible():
+            self.command_bar.press_again()
+        elif not self.is_polishing and not self.command_bar.isVisible():
+            self.popup.dismiss()
+            self.popup.move_anchor(QCursor.pos())
+            if name == "command":
+                self.open_command_bar()
+            else:
+                self.run_action(name.partition(":")[2])
 
     # --- Highlight button ---
 
@@ -151,7 +176,7 @@ class PolishAIApp(QObject):
     @pyqtSlot(int, int)
     def _on_selection_detected(self, _x: int, _y: int):
         cfg = self.config_manager.config.get("ui", {})
-        if self.is_polishing or self.glassy_prompt_bar.isVisible() or not cfg.get("show_floating_bubble", True):
+        if self.is_polishing or self.command_bar.isVisible() or not cfg.get("show_floating_bubble", True):
             return
         hwnd = winapi.foreground_window()
         if winapi.is_own_window(hwnd) or self._is_ignored(winapi.app_name(hwnd)):
@@ -184,48 +209,65 @@ class PolishAIApp(QObject):
 
     # --- One path for every AI request ---
 
-    @pyqtSlot()
-    def trigger_polish(self):
-        if not self.is_polishing:
-            self.popup.dismiss()
-            self.popup.move_anchor(QCursor.pos())
-            self.run_action("polish")
-
-    @pyqtSlot(str)
-    def run_action(self, action_id: str):
-        if self.is_polishing or self.glassy_prompt_bar.isVisible():
-            return
+    def _capture(self) -> Optional[Target]:
+        """The window in front and its selected text. None if a request can't start here."""
+        if self.is_polishing or self.command_bar.isVisible():
+            return None
         self.diff_card.hide()
         target = self.text_manager.current_target()
         if not target.hwnd or winapi.is_own_window(target.hwnd):
-            return
+            return None
         if self._is_ignored(target.app):
             self.popup.show_message(f"Polish AI is off in {target.app}.", 4)
-            return
+            return None
 
         api_cfg = self.config_manager.config.get("api", {})
         base_url = api_cfg.get("base_url", "")
         if not api_cfg.get("api_key", "").strip() and "localhost" not in base_url and "127.0.0.1" not in base_url:
             self.popup.show_message("Add your AI key to get started.", 10, button="settings")
-            return
-
+            return None
         target.text = self.text_manager.read_selection(target.hwnd) or ""
-        if not target.text:
-            self.popup.dismiss()
-            self._prompt_target = target
-            pos = QCursor.pos()
-            self.glassy_prompt_bar.show_prompt_bar(target.hwnd, pos.x(), pos.y())
+        return target
+
+    @pyqtSlot(str)
+    def run_action(self, action_id: str):
+        """Straight to the result, without the command bar."""
+        target = self._capture()
+        if target is None:
             return
+        if not target.text:
+            self.popup.show_message("Select some text first.", 3)
+            return
+        self._run_on(target, action_id)
 
-        action = get_action(action_id)
-        self._start(Request(target, target.text, prompt_for(action, self.config_manager.config),
-                            action.working, action.done))
+    def _run_on(self, target: Target, action_id: str):
+        cfg = self.config_manager.config
+        action = next((a for a in load_actions(cfg) if a.id == action_id), None)
+        if action is not None:
+            self._start(Request(target, target.text, prompt_for(action, cfg), action.working, action.done))
 
-    @pyqtSlot(str, int)
-    def _on_prompt_submitted(self, prompt_text: str, target_hwnd: int):
-        self.glassy_prompt_bar.hide()
-        TextManager.activate(target_hwnd)
-        self._start(Request(self._prompt_target, prompt_text, DEFAULT_GENERATION_PROMPT, "Writing", "Written"))
+    # --- Command bar ---
+
+    @pyqtSlot()
+    def open_command_bar(self):
+        target = self._capture()
+        if target is None:
+            return
+        self.popup.dismiss()
+        self._bar_target = target
+        self.command_bar.open(QCursor.pos(), usable_actions(self.config_manager.config), target.text)
+
+    def _on_bar_action(self, action_id: str):
+        TextManager.activate(self._bar_target.hwnd)
+        self._run_on(self._bar_target, action_id)
+
+    def _on_bar_command(self, text: str):
+        target = self._bar_target
+        TextManager.activate(target.hwnd)
+        if target.text:
+            self._start(Request(target, target.text, prompt_for_command(text), "Working", "Done"))
+        else:
+            self._start(Request(target, text, DEFAULT_GENERATION_PROMPT, "Writing", "Written"))
 
     def _start(self, request: Request, retry: bool = False):
         self.is_polishing = True
@@ -344,7 +386,7 @@ class PolishAIApp(QObject):
     def show_settings(self):
         if not self.is_polishing:
             self.popup.dismiss()
-        self.glassy_prompt_bar.hide()
+        self.command_bar.hide()
         self.settings_window.load_values_from_config()
         self.settings_window.show()
         self.settings_window.raise_()
@@ -363,7 +405,7 @@ class PolishAIApp(QObject):
         polish_key = sc.get("polish", "ctrl+alt+p")
         undo_key = sc.get("undo", "ctrl+alt+z")
 
-        self._register_shortcuts()
+        self._register_and_warn()
         self.tray_icon.update_shortcut_labels(polish_key, undo_key)
 
         show_bubble = new_config.get("ui", {}).get("show_floating_bubble", True)

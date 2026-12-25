@@ -4,15 +4,16 @@ from typing import Dict, Any, List, Optional
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, QSize
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QComboBox, QTextEdit, QCheckBox, QTabWidget,
+    QPushButton, QComboBox, QCheckBox, QTabWidget,
     QWidget, QGroupBox, QDoubleSpinBox, QSpinBox, QMessageBox,
-    QProgressBar, QSplitter, QScrollArea, QFrame, QSizePolicy
+    QScrollArea, QFrame, QSizePolicy
 )
-from PyQt6.QtGui import QFont, QCursor
+from PyQt6.QtGui import QCursor
 
-from polish_ai.config import TONE_PRESETS, DEFAULT_SYSTEM_PROMPT
 from polish_ai.api_client import APIClient, DEFAULT_POPULAR_MODELS
 from polish_ai.ui.icons import app_icon
+from polish_ai.ui.pages.actions_page import ActionsPage
+from polish_ai.ui.shortcut_edit import ShortcutEdit
 from polish_ai.ui.theme import theme, window_qss
 
 
@@ -36,26 +37,10 @@ class FetchModelsWorker(QThread):
         self.sig_done.emit(success, msg, models)
 
 
-class SandboxWorker(QThread):
-    sig_done = pyqtSignal(bool, str)
-
-    def __init__(self, base_url: str, api_key: str, text: str, model: str, prompt: str, temp: float):
-        super().__init__()
-        self.base_url = base_url
-        self.api_key = api_key
-        self.text = text
-        self.model = model
-        self.prompt = prompt
-        self.temp = temp
-
-    def run(self):
-        client = APIClient(self.base_url, self.api_key)
-        success, result = client.polish(self.text, self.model, self.prompt, self.temp)
-        self.sig_done.emit(success, result)
-
-
 class SettingsWindow(QDialog):
     sig_settings_saved = pyqtSignal(dict)
+    sig_actions_changed = pyqtSignal()
+    sig_recording = pyqtSignal(bool)
 
     def __init__(self, config_manager, api_client, parent=None):
         super().__init__(parent)
@@ -64,11 +49,10 @@ class SettingsWindow(QDialog):
         self.config = self.config_manager.config
 
         self._fetch_worker: Optional[FetchModelsWorker] = None
-        self._sandbox_worker: Optional[SandboxWorker] = None
 
         self.setWindowTitle("Polish AI")
         self.setWindowIcon(app_icon())
-        self.resize(740, 700)
+        self.resize(800, 740)
         self.setMinimumSize(600, 500)
         self.setStyleSheet(window_qss())
         theme.changed.connect(lambda: self.setStyleSheet(window_qss()))
@@ -117,14 +101,14 @@ class SettingsWindow(QDialog):
         self.tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         
         self.tab_api = self._wrap_in_scroll(self._create_api_tab())
-        self.tab_prompt = self._wrap_in_scroll(self._create_prompt_tab())
+        self.actions_page = ActionsPage(self.config_manager, self.api_client)
+        self.actions_page.sig_changed.connect(self.sig_actions_changed)
+        self.actions_page.sig_recording.connect(self.sig_recording)
         self.tab_shortcuts = self._wrap_in_scroll(self._create_shortcuts_tab())
-        self.tab_sandbox = self._wrap_in_scroll(self._create_sandbox_tab())
 
         self.tabs.addTab(self.tab_api, "AI connection")
-        self.tabs.addTab(self.tab_prompt, "Prompt")
+        self.tabs.addTab(self.actions_page, "Actions")
         self.tabs.addTab(self.tab_shortcuts, "Shortcuts and popup")
-        self.tabs.addTab(self.tab_sandbox, "Try it")
 
         main_layout.addWidget(self.tabs)
 
@@ -278,46 +262,6 @@ class SettingsWindow(QDialog):
         layout.addStretch()
         return widget
 
-    def _create_prompt_tab(self) -> QWidget:
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
-
-        # Tone Preset Picker
-        preset_layout = QHBoxLayout()
-        lbl_preset = QLabel("Tone Preset:")
-        lbl_preset.setObjectName("fieldLabel")
-        self.cmb_tone_preset = QComboBox()
-        self.cmb_tone_preset.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        for preset_name in TONE_PRESETS.keys():
-            self.cmb_tone_preset.addItem(preset_name)
-        self.cmb_tone_preset.currentTextChanged.connect(self._on_tone_preset_changed)
-        preset_layout.addWidget(lbl_preset)
-        preset_layout.addWidget(self.cmb_tone_preset)
-        layout.addLayout(preset_layout)
-
-        # System Prompt Editor
-        lbl_prompt = QLabel("System Prompt:")
-        lbl_prompt.setObjectName("fieldLabel")
-        lbl_prompt_hint = QLabel("Instructions guiding how the AI polishes your text. Rule #1 is critical: return ONLY the polished text.")
-        lbl_prompt_hint.setObjectName("hintLabel")
-        layout.addWidget(lbl_prompt)
-        layout.addWidget(lbl_prompt_hint)
-
-        self.txt_system_prompt = QTextEdit()
-        self.txt_system_prompt.setFont(QFont("Consolas", 10))
-        self.txt_system_prompt.setPlaceholderText("Enter system prompt here...")
-        layout.addWidget(self.txt_system_prompt)
-
-        # Reset button
-        btn_reset_prompt = QPushButton("Reset to default")
-        btn_reset_prompt.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        btn_reset_prompt.clicked.connect(self._reset_prompt_to_preset)
-        layout.addWidget(btn_reset_prompt)
-
-        return widget
-
     def _create_shortcuts_tab(self) -> QWidget:
         widget = QWidget()
         layout = QVBoxLayout(widget)
@@ -331,20 +275,20 @@ class SettingsWindow(QDialog):
         grp_sc_layout.setContentsMargins(14, 16, 14, 14)
 
         # Polish Shortcut
-        lbl_sc_polish = QLabel("Polish Shortcut:")
+        lbl_sc_polish = QLabel("Command bar")
         lbl_sc_polish.setObjectName("fieldLabel")
-        self.txt_sc_polish = QLineEdit()
+        self.txt_sc_polish = ShortcutEdit()
+        self.txt_sc_polish.sig_recording.connect(self.sig_recording)
         self.txt_sc_polish.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.txt_sc_polish.setPlaceholderText("ctrl+alt+p")
         grp_sc_layout.addWidget(lbl_sc_polish)
         grp_sc_layout.addWidget(self.txt_sc_polish)
 
         # Undo Shortcut
-        lbl_sc_undo = QLabel("Undo Shortcut:")
+        lbl_sc_undo = QLabel("Undo last change")
         lbl_sc_undo.setObjectName("fieldLabel")
-        self.txt_sc_undo = QLineEdit()
+        self.txt_sc_undo = ShortcutEdit()
+        self.txt_sc_undo.sig_recording.connect(self.sig_recording)
         self.txt_sc_undo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.txt_sc_undo.setPlaceholderText("ctrl+alt+z")
         grp_sc_layout.addWidget(lbl_sc_undo)
         grp_sc_layout.addWidget(self.txt_sc_undo)
 
@@ -414,66 +358,6 @@ class SettingsWindow(QDialog):
         layout.addStretch()
         return widget
 
-    def _create_sandbox_tab(self) -> QWidget:
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
-
-        lbl_desc = QLabel("Test your current API key, model, and prompt immediately:")
-        lbl_desc.setObjectName("hintLabel")
-        layout.addWidget(lbl_desc)
-
-        # Input & Output split
-        splitter = QSplitter(Qt.Orientation.Vertical)
-
-        # Input text
-        widget_in = QWidget()
-        layout_in = QVBoxLayout(widget_in)
-        layout_in.setContentsMargins(0, 0, 0, 0)
-        layout_in.setSpacing(6)
-        lbl_in = QLabel("Sample Rough Text:")
-        lbl_in.setObjectName("fieldLabel")
-        layout_in.addWidget(lbl_in)
-        self.txt_sandbox_in = QTextEdit()
-        self.txt_sandbox_in.setPlainText("i wants to say that we are happy with this results and will schedule next meet on monday.")
-        layout_in.addWidget(self.txt_sandbox_in)
-        splitter.addWidget(widget_in)
-
-        # Output text
-        widget_out = QWidget()
-        layout_out = QVBoxLayout(widget_out)
-        layout_out.setContentsMargins(0, 0, 0, 0)
-        layout_out.setSpacing(6)
-        lbl_out = QLabel("Polished Output:")
-        lbl_out.setObjectName("fieldLabel")
-        layout_out.addWidget(lbl_out)
-        self.txt_sandbox_out = QTextEdit()
-        self.txt_sandbox_out.setReadOnly(True)
-        self.txt_sandbox_out.setPlaceholderText("Polished text will appear here...")
-        layout_out.addWidget(self.txt_sandbox_out)
-        splitter.addWidget(widget_out)
-
-        layout.addWidget(splitter)
-
-        # Test button & status
-        test_bar = QHBoxLayout()
-        test_bar.setSpacing(10)
-        self.btn_run_sandbox = QPushButton("Polish sample")
-        self.btn_run_sandbox.setObjectName("primaryButton")
-        self.btn_run_sandbox.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_run_sandbox.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.btn_run_sandbox.clicked.connect(self._run_sandbox_test)
-        test_bar.addWidget(self.btn_run_sandbox)
-
-        self.lbl_sandbox_status = QLabel("")
-        set_tone(self.lbl_sandbox_status, "muted")
-        test_bar.addWidget(self.lbl_sandbox_status)
-        test_bar.addStretch()
-        layout.addLayout(test_bar)
-
-        return widget
-
     def load_values_from_config(self):
         self.config = self.config_manager.config
         cfg = self.config
@@ -481,7 +365,6 @@ class SettingsWindow(QDialog):
         # Temporarily block signals on combo boxes to prevent cascading event triggers from wiping values
         self.cmb_provider.blockSignals(True)
         self.cmb_model_picker.blockSignals(True)
-        self.cmb_tone_preset.blockSignals(True)
 
         try:
             # API
@@ -512,21 +395,12 @@ class SettingsWindow(QDialog):
             self.txt_model_override.setText(api_cfg.get("model_override", ""))
             self.spin_temp.setValue(float(api_cfg.get("temperature", 0.3)))
 
-            # Prompt
-            prompt_cfg = cfg.get("prompt", {})
-            current_preset = prompt_cfg.get("current_preset", "Clean & Natural (Default)")
-            p_idx = self.cmb_tone_preset.findText(current_preset)
-            if p_idx >= 0:
-                self.cmb_tone_preset.setCurrentIndex(p_idx)
-            # Your own wording for each tone, so switching tones never erases it
-            self._prompt_drafts = dict(prompt_cfg.get("custom_prompts", {}))
-            self._shown_tone = self.cmb_tone_preset.currentText()
-            self.txt_system_prompt.setPlainText(prompt_cfg.get("system_prompt", DEFAULT_SYSTEM_PROMPT))
+            self.actions_page.load()
 
             # Shortcuts & UI
             sc_cfg = cfg.get("shortcuts", {})
-            self.txt_sc_polish.setText(sc_cfg.get("polish", "ctrl+alt+p"))
-            self.txt_sc_undo.setText(sc_cfg.get("undo", "ctrl+alt+z"))
+            self.txt_sc_polish.set_shortcut(sc_cfg.get("polish", "ctrl+alt+p"))
+            self.txt_sc_undo.set_shortcut(sc_cfg.get("undo", "ctrl+alt+z"))
 
             ui_cfg = cfg.get("ui", {})
             self.chk_enable_bubble.setChecked(ui_cfg.get("show_floating_bubble", True))
@@ -541,7 +415,6 @@ class SettingsWindow(QDialog):
         finally:
             self.cmb_provider.blockSignals(False)
             self.cmb_model_picker.blockSignals(False)
-            self.cmb_tone_preset.blockSignals(False)
 
         self._update_model_badge()
 
@@ -570,25 +443,6 @@ class SettingsWindow(QDialog):
             self.txt_base_url.setText("https://api.groq.com/openai/v1")
         elif index == 3:  # Ollama Local
             self.txt_base_url.setText("http://localhost:11434/v1")
-
-    def _stash_prompt(self):
-        """Remembers the wording on screen for the tone it belongs to."""
-        text = self.txt_system_prompt.toPlainText().strip()
-        if text and text != TONE_PRESETS.get(self._shown_tone, "").strip():
-            self._prompt_drafts[self._shown_tone] = text
-        else:
-            self._prompt_drafts.pop(self._shown_tone, None)
-
-    def _on_tone_preset_changed(self, preset_name: str):
-        if preset_name in TONE_PRESETS:
-            self._stash_prompt()
-            self._shown_tone = preset_name
-            self.txt_system_prompt.setPlainText(self._prompt_drafts.get(preset_name, TONE_PRESETS[preset_name]))
-
-    def _reset_prompt_to_preset(self):
-        preset_name = self.cmb_tone_preset.currentText()
-        if preset_name in TONE_PRESETS:
-            self.txt_system_prompt.setPlainText(TONE_PRESETS[preset_name])
 
     def _fetch_models_async(self):
         base_url = self.txt_base_url.text().strip()
@@ -626,45 +480,8 @@ class SettingsWindow(QDialog):
             self.lbl_fetch_status.setText(f"{msg}")
             set_tone(self.lbl_fetch_status, "error")
 
-    def _run_sandbox_test(self):
-        input_text = self.txt_sandbox_in.toPlainText().strip()
-        if not input_text:
-            self.lbl_sandbox_status.setText("Enter some text first!")
-            set_tone(self.lbl_sandbox_status, "error")
-            return
-
-        base_url = self.txt_base_url.text().strip()
-        api_key = self.txt_api_key.text().strip()
-        override = self.txt_model_override.text().strip()
-        model = override or self.cmb_model_picker.currentText().strip() or "openai/gpt-4o-mini"
-        system_prompt = self.txt_system_prompt.toPlainText().strip()
-        temp = self.spin_temp.value()
-
-        self.btn_run_sandbox.setEnabled(False)
-        self.btn_run_sandbox.setText("Polishing...")
-        self.lbl_sandbox_status.setText("Sending to model...")
-        set_tone(self.lbl_sandbox_status, "muted")
-
-        # Use QThread with pyqtSignal
-        self._sandbox_worker = SandboxWorker(base_url, api_key, input_text, model, system_prompt, temp)
-        self._sandbox_worker.sig_done.connect(self._on_sandbox_done)
-        self._sandbox_worker.start()
-
-    def _on_sandbox_done(self, success: bool, result: str):
-        self.btn_run_sandbox.setEnabled(True)
-        self.btn_run_sandbox.setText("Polish sample")
-
-        if success:
-            self.txt_sandbox_out.setPlainText(result)
-            self.lbl_sandbox_status.setText("Success!")
-            set_tone(self.lbl_sandbox_status, "ok")
-        else:
-            self.txt_sandbox_out.setPlainText(f"Error:\n{result}")
-            self.lbl_sandbox_status.setText("Failed")
-            set_tone(self.lbl_sandbox_status, "error")
-
     def _on_save_clicked(self):
-        self._stash_prompt()
+        self.actions_page.flush()
         changes = {
             "api": {
                 "base_url": self.txt_base_url.text().strip() or "https://openrouter.ai/api/v1",
@@ -675,8 +492,8 @@ class SettingsWindow(QDialog):
                 "max_tokens": 4096
             },
             "shortcuts": {
-                "polish": self.txt_sc_polish.text().strip().lower() or "ctrl+alt+p",
-                "undo": self.txt_sc_undo.text().strip().lower() or "ctrl+alt+z"
+                "polish": self.txt_sc_polish.shortcut(),
+                "undo": self.txt_sc_undo.shortcut()
             },
             "ui": {
                 "show_floating_bubble": self.chk_enable_bubble.isChecked(),
@@ -685,10 +502,6 @@ class SettingsWindow(QDialog):
                 "undo_toast_duration_seconds": self.spin_toast_sec.value(),
                 "sound_feedback": False
             },
-            "prompt": {
-                "system_prompt": self.txt_system_prompt.toPlainText().strip() or DEFAULT_SYSTEM_PROMPT,
-                "current_preset": self.cmb_tone_preset.currentText(),
-            },
             "general": {
                 "start_with_windows": self.chk_autostart.isChecked(),
                 "restore_clipboard_after_paste": self.chk_restore_clipboard.isChecked()
@@ -696,7 +509,6 @@ class SettingsWindow(QDialog):
         }
 
         new_config = self.config_manager.merged(changes)
-        new_config["prompt"]["custom_prompts"] = dict(self._prompt_drafts)
         if not new_config["api"]["api_key"]:
             new_config["api"].pop("api_key_encrypted", None)  # The key was cleared on purpose
         self.config = new_config

@@ -61,6 +61,7 @@ class TextManager:
         """Returns the selected text in this window, or None. The clipboard is left as it was."""
         if winapi.foreground_window() != hwnd:
             return None
+        self.restore_clipboard()  # In case an earlier paste is still waiting to give it back
         saved = winapi.clipboard_snapshot()
         if saved is None:
             return None
@@ -68,10 +69,17 @@ class TextManager:
         if not winapi.send_ctrl("c"):
             return None
 
-        deadline = time.monotonic() + self.COPY_TIMEOUT
+        # A copy gets lost if another app has the clipboard open at that moment, so ask twice
+        start, asked_again = time.monotonic(), False
         while winapi.clipboard_sequence() == before:
-            if time.monotonic() > deadline:
+            waited = time.monotonic() - start
+            if waited > self.COPY_TIMEOUT:
                 return None  # Nothing was copied, so the clipboard was never touched
+            if waited > self.COPY_TIMEOUT / 2 and not asked_again:
+                if winapi.foreground_window() != hwnd:
+                    return None
+                asked_again = True
+                winapi.send_ctrl("c")
             time.sleep(0.01)
 
         # Some apps clear the clipboard first and fill it a moment later
@@ -83,6 +91,8 @@ class TextManager:
             if text:
                 whole_line = winapi.is_whole_line_copy(copied)
                 break
+        if asked_again:
+            time.sleep(0.08)  # A slow app may still answer the other request
         winapi.clipboard_write(saved)
         return text if text.strip() and not whole_line else None
 
@@ -144,6 +154,7 @@ class TextManager:
             return "empty"
         same_place = (winapi.foreground_window() == record.target.hwnd
                       and _plain_title(winapi.window_title(record.target.hwnd)) == _plain_title(record.target.title))
+        self.restore_clipboard()
         if typed_since or not same_place or not winapi.send_ctrl("z"):
             return "moved"
         self.undo_stack.pop()

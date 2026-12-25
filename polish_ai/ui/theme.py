@@ -127,6 +127,13 @@ QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid $muted; bord
 QCheckBox::indicator:hover, QCheckBox::indicator:focus { border: 1px solid $accent; }
 QCheckBox::indicator:checked { border: 1px solid $accent; background: $accent_soft; image: url("$assets/check.svg"); }
 
+QPushButton#iconButton { padding: 0; min-width: 32px; max-width: 32px; }
+QListWidget#sideList { background: $surface; border: 1px solid $border; border-radius: 8px; padding: 4px; outline: none; }
+QListWidget#sideList::item { padding: 7px 6px; border-radius: 6px; color: $text; }
+QListWidget#sideList::item:hover { background: $hover; }
+QListWidget#sideList::item:selected { background: $accent_soft; color: $text; }
+QListWidget#sideList:focus { border: 1px solid $accent; }
+
 QScrollArea { border: none; background: transparent; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: $border; border-radius: 3px; min-height: 28px; }

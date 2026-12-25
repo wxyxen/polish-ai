@@ -49,11 +49,12 @@ class GUIThreadInfo(ctypes.Structure):
 
 
 class FakeAI(BaseHTTPRequestHandler):
-    delay, reason, calls = 0.2, "stop", 0
+    delay, reason, calls, prompt = 0.2, "stop", 0, ""
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeAI.calls += 1
+        FakeAI.prompt = body["messages"][0]["content"]
         time.sleep(FakeAI.delay)
         out = json.dumps({"choices": [{"finish_reason": FakeAI.reason, "message": {
             "content": "AI(" + body["messages"][-1]["content"].strip() + ")"}}]}).encode()
@@ -72,7 +73,11 @@ def main():
     home = tempfile.TemporaryDirectory()
     os.environ["POLISH_AI_HOME"] = home.name
     with open(os.path.join(home.name, "config.json"), "w") as f:
-        json.dump({"api": {"base_url": f"http://127.0.0.1:{server.server_port}/v1"}}, f)
+        json.dump({"version": 3, "api": {"base_url": f"http://127.0.0.1:{server.server_port}/v1"},
+                   # Keys nobody uses, so a Polish AI that is already running doesn't answer
+                   "shortcuts": {"polish": "ctrl+alt+shift+f21", "undo": "ctrl+alt+shift+f22"},
+                   "actions": [{"id": "polish"}, {"id": "shorten"}, {"id": "custom-1", "name": "Bullets", "prompt": "Make a list",
+                                                  "shortcut": "ctrl+alt+shift+f23"}]}, f)
 
     from PyQt6.QtWidgets import QApplication
     from polish_ai import winapi
@@ -122,12 +127,27 @@ def main():
         winapi.user32.GetGUIThreadInfo(thread, ctypes.byref(info))
         return info.hwndFocus == hwnd
 
+    def plain(text):  # On a Turkish keyboard the I key types a dotless i
+        return text.lower().replace("\u0131", "i")
+
+    def hotkey(vk):
+        keys = (0xA2, 0xA4, 0xA0, vk)
+        winapi._send([(k, False) for k in keys] + [(k, True) for k in reversed(keys)])
+        pump(0.1)
+
+    def type_keys(codes):
+        """Only types while our own bar has the keyboard."""
+        for code in map(ord, codes):
+            if winapi.is_own_window(winapi.foreground_window()):
+                winapi._send([(code, False), (code, True)])
+                pump(0.02)
+
     def check(name, ok, detail=""):
         results.append(ok)
         print(("PASS  " if ok else "FAIL  ") + name + ("" if ok else f"   -> {detail}"))
 
     def polish(wait=1.0):
-        app.trigger_polish()
+        app.run_action("polish")
         pump(wait)
 
     def message():
@@ -158,6 +178,10 @@ def main():
         app.popup.sig_retry.emit(); pump(1.5)
         text = tell(one, "read")[0]
         check("Retry replaces the first result", text == "AI(retry me)" and FakeAI.calls == calls + 1, (text, message()))
+        winapi.clipboard_write(winapi.text_format("precious"))
+        tell(one, "set quick"); focus(one); polish(0.45)
+        app.popup.sig_retry.emit(); pump(2.0)
+        check("Retrying at once keeps your clipboard", winapi.text_from(winapi.clipboard_snapshot() or {}) == "precious", message())
         tell(one, "set by button"); focus(one)
         app.popup.show_button(app.popup._anchor, 5); app.popup._expand(); pump(0.1)
         app.popup._hidden_until_hover[0].click(); pump(0.05)
@@ -184,7 +208,12 @@ def main():
         rect = win32gui.GetWindowRect(int(app.popup.winId()))
         check("Highlighting with the mouse shows the button near it", app.popup.state == "button"
               and abs(rect[0] - win32api.GetCursorPos()[0]) < 60 * scale, (app.popup.state, rect))
-        win32api.SetCursorPos((rect[0] + int(30 * scale), rect[1] + int(30 * scale))); pump(0.05)
+        app.popup.raise_()  # Above the button of a Polish AI that is already running
+        spot = (rect[0] + int(30 * scale), rect[1] + int(30 * scale))
+        win32api.SetCursorPos(spot); pump(0.05)
+        app.popup.raise_()
+        if not winapi.is_own_point(*spot):
+            raise SystemExit("Another window covers the practice button, so the check stopped before clicking.")
         win32api.mouse_event(2, 0, 0); pump(0.03); win32api.mouse_event(4, 0, 0); pump(1.2)
         text = tell(one, "read")[0]
         check("Clicking the button polishes the highlighted part", text.startswith("AI(") or " AI(" in text, (text, message()))
@@ -196,19 +225,47 @@ def main():
               and win32gui.GetWindowRect(hwnd)[0] != frame[0], app.popup.state)
         win32api.SetCursorPos(mouse_home)
 
+        # Command bar, with real key presses
+        tell(one, "set some text"); focus(one); hotkey(0x84); pump(0.4)
+        check("Shortcut opens the bar with the text", app.command_bar.isVisible() and not app.command_bar.writing
+              and "some text" in app.command_bar._preview.text())
+        type_keys("\r"); pump(1.2)
+        text = tell(one, "read")[0]
+        check("Empty bar + Enter polishes", text == "AI(some text)" and "text polisher" in FakeAI.prompt, (text, message()))
+        tell(one, "set hola"); focus(one); hotkey(0x84); pump(0.4)
+        type_keys("TRANSLATE TO ENGLISH\r"); pump(1.2)
+        text = tell(one, "read")[0]
+        check("A typed command is applied to the text", text == "AI(hola)"
+              and "translate to english" in plain(FakeAI.prompt), (text, FakeAI.prompt[:120], message()))
+        tell(one, "set twice"); focus(one); hotkey(0x84); pump(0.4); hotkey(0x84); pump(1.2)
+        text = tell(one, "read")[0]
+        check("Pressing the shortcut twice polishes", text == "AI(twice)", (text, message()))
+        calls = FakeAI.calls
+        tell(one, "set leave me"); focus(one); hotkey(0x84); pump(0.4)
+        type_keys("\x26"); recalled = app.command_bar.input.text()
+        type_keys("\x1b"); pump(0.3)
+        check("Up arrow recalls the last command", plain(recalled) == "translate to english", recalled)
+        check("Esc returns to the window with the text still selected", not app.command_bar.isVisible()
+              and FakeAI.calls == calls and app.text_manager.read_selection(winapi.foreground_window()) == "leave me")
+        tell(one, "set own action"); focus(one); hotkey(0x86); pump(1.2)
+        text = tell(one, "read")[0]
+        check("An action's own shortcut works", text == "AI(own action)" and FakeAI.prompt.startswith("Make a list"), (text, message()))
+        tell(one, "set x"); focus(one); hotkey(0x84); pump(0.4); focus(two); pump(0.2)
+        check("Clicking elsewhere closes the bar", not app.command_bar.isVisible())
+
         FakeAI.delay = 0.8
         tell(one, "set first"); tell(two, "set second"); focus(one)
-        app.trigger_polish(); pump(0.1); focus(two); pump(1.5)
+        app.run_action("polish"); pump(0.1); focus(two); pump(1.5)
         texts = tell(one, "read")[0], tell(two, "read")[0]
         check("Switching windows pastes nothing", texts == ("first", "second"), texts)
         check("Switching windows offers the result", "nothing was pasted" in message(), message())
 
-        focus(one); tell(one, "set same window"); app.trigger_polish(); pump(0.1)
+        focus(one); tell(one, "set same window"); app.run_action("polish"); pump(0.1)
         tell(one, "none"); pump(1.8)
         text = tell(one, "read")[0]
         check("Losing the selection pastes nothing", text == "same window", text)
 
-        tell(one, "set cancel me"); focus(one); app.trigger_polish(); pump(0.1)
+        tell(one, "set cancel me"); focus(one); app.run_action("polish"); pump(0.1)
         app._on_escape_pressed(); pump(1.2)
         text = tell(one, "read")[0]
         check("Esc cancels", text == "cancel me", text)
@@ -221,12 +278,12 @@ def main():
         FakeAI.reason = "stop"
         winapi.clipboard_write(winapi.text_format("keep me"))
         tell(one, "set "); focus(one); sequence = winapi.clipboard_sequence()
-        polish(0.4)
-        check("Nothing selected opens the write bar, clipboard untouched",
-              app.glassy_prompt_bar.isVisible() and winapi.clipboard_sequence() == sequence)
-        app.glassy_prompt_bar.txt_prompt.setText("a poem"); app.glassy_prompt_bar._on_submit(); pump(1.6)
+        hotkey(0x84); pump(0.4)
+        check("Nothing selected: the bar opens for writing, clipboard untouched",
+              app.command_bar.isVisible() and app.command_bar.writing and winapi.clipboard_sequence() == sequence)
+        type_keys("A POEM\r"); pump(1.6)
         text = tell(one, "read")[0]
-        check("Written text lands in the window", text == "AI(a poem)", (text, message()))
+        check("Written text lands in the window", text.lower() == "ai(a poem)", (text, message()))
         check("Copied text is given back", winapi.text_from(winapi.clipboard_snapshot() or {}) == "keep me")
 
         calls = FakeAI.calls
