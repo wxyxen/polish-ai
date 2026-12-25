@@ -1,0 +1,112 @@
+import time
+import math
+from typing import Optional, Callable
+from PyQt6.QtCore import QObject, pyqtSignal
+from pynput import mouse, keyboard as pynput_keyboard
+
+class MouseHookManager(QObject):
+    sig_selection_detected = pyqtSignal(int, int)  # x, y
+    sig_dismiss_bubble = pyqtSignal(int, int)      # x, y
+    sig_escape_pressed = pyqtSignal()
+
+    def __init__(self):
+        super().__init__()
+        self._mouse_listener: Optional[mouse.Listener] = None
+        self._keyboard_listener: Optional[pynput_keyboard.Listener] = None
+        
+        self._press_pos = (0, 0)
+        self._press_time = 0.0
+        self._last_release_time = 0.0
+        self._enabled = True
+        
+        # Callable that returns True if (x, y) is inside an active UI widget
+        self.is_over_app_widget: Optional[Callable[[int, int], bool]] = None
+
+    def start(self):
+        if self._mouse_listener is None:
+            self._mouse_listener = mouse.Listener(
+                on_click=self._on_mouse_click
+            )
+            self._mouse_listener.daemon = True
+            self._mouse_listener.start()
+
+        if self._keyboard_listener is None:
+            self._keyboard_listener = pynput_keyboard.Listener(
+                on_press=self._on_key_press
+            )
+            self._keyboard_listener.daemon = True
+            self._keyboard_listener.start()
+
+    def stop(self):
+        if self._mouse_listener is not None:
+            try:
+                self._mouse_listener.stop()
+            except Exception:
+                pass
+            self._mouse_listener = None
+
+        if self._keyboard_listener is not None:
+            try:
+                self._keyboard_listener.stop()
+            except Exception:
+                pass
+            self._keyboard_listener = None
+
+    def set_enabled(self, enabled: bool):
+        self._enabled = enabled
+
+    def _on_mouse_click(self, x: int, y: int, button: mouse.Button, pressed: bool):
+        if not self._enabled:
+            return
+
+        if button != mouse.Button.left:
+            return
+
+        now = time.time()
+
+        if pressed:
+            self._press_pos = (x, y)
+            self._press_time = now
+            # If mouse pressed outside our widget, signal potential dismiss
+            if self.is_over_app_widget and not self.is_over_app_widget(x, y):
+                self.sig_dismiss_bubble.emit(x, y)
+        else:
+            # Mouse released
+            dx = x - self._press_pos[0]
+            dy = y - self._press_pos[1]
+            dist = math.hypot(dx, dy)
+            duration = now - self._press_time
+
+            # If click was directly on our widget, do nothing
+            if self.is_over_app_widget and self.is_over_app_widget(x, y):
+                return
+
+            # Case 1: Drag selection (user dragged mouse across text)
+            if dist >= 16 and 0.04 < duration < 4.0:
+                self.sig_selection_detected.emit(x, y)
+                self._last_release_time = now
+                return
+
+            # Case 2: Double click (user double-clicked to select a word)
+            time_since_last_release = now - self._last_release_time
+            if dist < 6 and time_since_last_release < 0.38:
+                self.sig_selection_detected.emit(x, y)
+                self._last_release_time = now
+                return
+
+            self._last_release_time = now
+
+    def _on_key_press(self, key):
+        if not self._enabled:
+            return
+
+        # Dismiss bubble if user presses Escape or starts typing
+        try:
+            if key == pynput_keyboard.Key.esc:
+                self.sig_escape_pressed.emit()
+            elif isinstance(key, pynput_keyboard.KeyCode):
+                # Standard character typed
+                self.sig_dismiss_bubble.emit(-1, -1)
+        except Exception:
+            pass
+
