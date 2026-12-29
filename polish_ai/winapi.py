@@ -109,13 +109,73 @@ _NON_TEXT_CURSORS = {user32.LoadCursorW(None, i) for i in
                      (32512, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650, 32651)}
 
 
+_TEXT_CURSOR = user32.LoadCursorW(None, 32513)
+
+
 def cursor_may_be_text() -> bool:
-    """False for standard cursors that never select text. Apps such as Word may use
-    their own text cursor, so an unknown cursor counts as text."""
+    """True if the mouse pointer is one that selects text. Apps may bring their own pointers:
+    Word has its own text cursor, browsers their own grabbing hand and magnifier. Those are told apart by shape."""
     info = _CURSORINFO(cbSize=ctypes.sizeof(_CURSORINFO))
     if not user32.GetCursorInfo(ctypes.byref(info)):
         return True
-    return info.hCursor not in _NON_TEXT_CURSORS
+    if not info.hCursor or info.hCursor in _NON_TEXT_CURSORS:
+        return False
+    return info.hCursor == _TEXT_CURSOR or looks_like_text_cursor(info.hCursor)
+
+
+def looks_like_text_cursor(cursor: int) -> bool:
+    """A text cursor is a thin upright line: only its ends may be wide.
+    Arrows for resizing columns or scrolling can also be thin, but not along their whole middle."""
+    try:
+        rows = _cursor_row_widths(cursor)
+    except Exception:
+        return True  # Can't tell, for example because the app just removed it
+    middle = rows[len(rows) // 4:len(rows) - len(rows) // 4]
+    return bool(middle) and max(middle) <= len(rows) * 0.25
+
+
+def _cursor_row_widths(cursor: int, size: int = 64) -> list:
+    """How wide the drawing is on each row, from top to bottom."""
+    import win32con
+    import win32gui
+    import win32ui
+    screen = win32gui.GetDC(0)
+    source = win32ui.CreateDCFromHandle(screen)
+    canvas = source.CreateCompatibleDC()
+    bitmap = win32ui.CreateBitmap()
+    try:
+        bitmap.CreateCompatibleBitmap(source, size, size)
+        previous = canvas.SelectObject(bitmap)
+        pictures = []
+        try:
+            # On black and on white: whatever differs from the background is part of the cursor
+            for background in (win32con.BLACKNESS, win32con.WHITENESS):
+                canvas.PatBlt((0, 0), (size, size), background)
+                blank = bitmap.GetBitmapBits(True)
+                win32gui.DrawIconEx(canvas.GetSafeHdc(), 0, 0, cursor, size, size, 0, None, win32con.DI_NORMAL)
+                pictures.append((blank, bitmap.GetBitmapBits(True)))
+        finally:
+            canvas.SelectObject(previous)
+    finally:
+        win32gui.DeleteObject(bitmap.GetHandle())
+        canvas.DeleteDC()
+        win32gui.ReleaseDC(0, screen)
+    step = len(pictures[0][0]) // (size * size)
+    widths = []
+    for y in range(size):
+        # Faint pixels are soft shadows, not the shape
+        seen = [x for x in range(size) for at in [(y * size + x) * step]
+                if any(abs(blank[at + c] - drawn[at + c]) > 100
+                       for blank, drawn in pictures for c in range(3))]
+        widths.append(seen[-1] - seen[0] + 1 if seen else 0)
+    # The longest unbroken part, as some cursors have a stray dot or a small mark beside them
+    parts = [[]]
+    for width in widths:
+        if width:
+            parts[-1].append(width)
+        else:
+            parts.append([])
+    return max(parts, key=len)
 
 
 # --- Keyboard ---------------------------------------------------------------
