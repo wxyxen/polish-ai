@@ -12,6 +12,7 @@ from polish_ai.text_manager import Target, TextManager
 from polish_ai.global_hotkey import HotkeyManager
 from polish_ai.mouse_hook import MouseHookManager
 from polish_ai.actions import load_actions, prompt_for, prompt_for_command, usable_actions
+from polish_ai.text_field import SKIP_APPS, TextFieldChecker
 from polish_ai.worker import AIWorker
 from polish_ai.ui.diff_card import DiffCard
 from polish_ai.ui.popup import Popup, text_around
@@ -49,6 +50,7 @@ class PolishAIApp(QObject):
         self.text_manager = TextManager()
         self.hotkey_manager = HotkeyManager()
         self.mouse_hook = MouseHookManager()
+        self.text_field = TextFieldChecker()
 
         # UI Components
         self.popup = Popup(usable_actions(cfg))
@@ -69,6 +71,10 @@ class PolishAIApp(QObject):
         self._text_area: Optional[QRect] = None  # Around the text last highlighted with the mouse
         self._text_window = 0
         self._bar_target: Optional[Target] = None
+        self._check_id = 0
+        self._waiting_pen: Optional[tuple] = None  # Shown once we know the text can be edited
+        self._check_timer = QTimer(self, singleShot=True, interval=600)
+        self._check_timer.timeout.connect(self._show_pen)  # No answer: better a pen too many than none
         self._workers: Set[AIWorker] = set()
 
         self._setup_connections()
@@ -94,6 +100,7 @@ class PolishAIApp(QObject):
 
         # Mouse & Keyboard Hook
         self.mouse_hook.sig_selection_detected.connect(self._on_selection_detected)
+        self.text_field.sig_answer.connect(self._on_text_field_answer)
         self.mouse_hook.sig_dismiss_bubble.connect(self._on_dismiss_bubble)
         self.mouse_hook.sig_escape_pressed.connect(self._on_escape_pressed)
 
@@ -163,6 +170,7 @@ class PolishAIApp(QObject):
         """Pausing turns off the shortcuts and the pen for an hour."""
         if paused:
             self._pause_timer.start()
+            self._forget_pen()
             self.popup.dismiss()
             self.command_bar.hide()
         else:
@@ -177,6 +185,7 @@ class PolishAIApp(QObject):
         elif name == "command" and self.command_bar.isVisible():
             self.command_bar.press_again()
         elif not self.is_polishing and not self.command_bar.isVisible():
+            self._forget_pen()
             self.popup.dismiss()
             self._anchor_popup()
             if name == "command":
@@ -210,12 +219,40 @@ class PolishAIApp(QObject):
         if winapi.is_own_window(hwnd) or self.config_manager.is_off_in(app):
             return
         self.diff_card.hide()
+        self._waiting_pen = (mouse, self._text_area, app)
+        if app in SKIP_APPS:
+            self._show_pen()
+        else:
+            self._check_id += 1
+            self._check_timer.start()
+            self.text_field.ask(self._check_id)
+
+    @pyqtSlot(int, object)
+    def _on_text_field_answer(self, check_id: int, editable: Optional[bool]):
+        if check_id != self._check_id:
+            return
+        if editable is False:
+            self._forget_pen()
+        else:
+            self._show_pen()
+
+    def _forget_pen(self):
+        self._waiting_pen = None
+        self._check_timer.stop()
+
+    def _show_pen(self):
+        waiting = self._waiting_pen
+        self._forget_pen()
+        if waiting is None or self.is_polishing or self.command_bar.isVisible():
+            return
+        mouse, area, app = waiting
         self.popup.set_actions(usable_actions(self.config_manager.config, app))
-        self.popup.show_button(mouse, cfg.get("bubble_auto_hide_seconds", 6), self._text_area)
+        self.popup.show_button(mouse, self.config_manager.config["ui"].get("bubble_auto_hide_seconds", 6), area)
 
     @pyqtSlot(int, int)
     def _on_dismiss_bubble(self, x: int, _y: int):
         """A click elsewhere, or typing (x is -1)."""
+        self._forget_pen()
         if self.popup.state in ("button", "menu"):
             self.popup.dismiss()
         if x != -1:

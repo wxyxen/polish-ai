@@ -36,6 +36,7 @@ You need Windows 10 or 11 and Python 3.10 or newer.
 ## Good to know
 
 - Text is pasted only if the same text is still selected in the same window. Otherwise you can copy the result.
+- The pen only appears where you can type. For text you can only read, select it and press `Ctrl+Alt+P`, then use Changes > Copy.
 - What you had copied is put back afterwards.
 - Popups keep clear of the selected text. Drag them anywhere, also by their buttons.
 - Terminals and password managers are skipped unless you change that in Settings.
@@ -53,11 +54,11 @@ You need Windows 10 or 11 and Python 3.10 or newer.
 | `polish_ai/text_manager.py`, `winapi.py` | Reading, replacing and undoing text safely |
 | `polish_ai/actions.py`, `config.py`, `history.py` | Actions, settings, history |
 | `polish_ai/api_client.py`, `worker.py` | AI requests |
-| `polish_ai/global_hotkey.py`, `mouse_hook.py` | Shortcuts and highlight detection |
+| `polish_ai/global_hotkey.py`, `mouse_hook.py`, `text_field.py` | Shortcuts and highlight detection |
 | `polish_ai/ui/` | Popup, command bar, window and design |
 
 ```powershell
-.venv\Scripts\python -m unittest tests.test_core tests.test_editor tests.test_popups   # Quick, nothing on screen
+.venv\Scripts\python -m unittest tests.test_core tests.test_editor tests.test_popups tests.test_cursor tests.test_text_field   # Quick, nothing on screen
 .venv\Scripts\python -m tests.live_check                             # Real keys and mouse for about 45 s; don't touch the PC
 .venv\Scripts\python -m tests.gallery some-folder light              # Pictures of every screen
 ```
