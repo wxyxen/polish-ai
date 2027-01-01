@@ -67,7 +67,7 @@ python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
 
-Then double-click `run.bat`, or `run_debug.bat` to see error messages. `installer/build.py` makes the installer.
+Then double-click `run.bat`, or `run_debug.bat` to see error messages. `installer/build.py` makes the installer. To release a version, change it in `polish_ai/__init__.py` and push a matching tag such as `v1.0.1`; GitHub builds and publishes it.
 
 | Path | Purpose |
 | :--- | :--- |
