@@ -6,13 +6,13 @@ DEFAULT_POPULAR_MODELS = [
     # Top OpenRouter / OpenAI models
     "openai/gpt-4o-mini",
     "openai/gpt-4o",
-    "google/gemini-2.0-flash-001",
-    "google/gemini-flash-1.5",
-    "anthropic/claude-3.5-sonnet",
-    "anthropic/claude-3.5-haiku",
+    "google/gemini-4-hydrogen",
+    "google/gemini-3.8-flash",
+    "anthropic/claude-sonnet-5.6",
+    "anthropic/claude-haiku-5.5",
     "meta-llama/llama-3.3-70b-instruct",
     "deepseek/deepseek-chat",
-    "mistralai/mistral-large-2411",
+    "mistralai/mistral-large-4-0",
     "qwen/qwen-2.5-72b-instruct",
     # Direct OpenAI / Local models
     "gpt-4o-mini",
@@ -67,7 +67,7 @@ class APIClient:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         if "openrouter.ai" in self.base_url:
-            headers["HTTP-Referer"] = "https://github.com/polish-ai/desktop"
+            headers["HTTP-Referer"] = "https://github.com/cantmzl/polish-ai"
             headers["X-Title"] = "Polish AI Desktop"
         return headers
 

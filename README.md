@@ -64,3 +64,7 @@ You need Windows 10 or 11 and Python 3.10 or newer.
 ```
 
 Set `POLISH_AI_HOME` to a folder to run with separate settings.
+
+## Licence
+
+[GNU General Public License v3.0](LICENSE). You may use, change and share Polish AI, but versions you share must stay under the same licence, with their source code.
