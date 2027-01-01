@@ -37,8 +37,8 @@ class MainWindow(QWidget):
 
         self.history_page = HistoryPage(config_manager, history)
         self.actions_page = ActionsPage(config_manager, api_client)
-        self.settings_page = SettingsPage(config_manager)
-        self.setup_page = SetupPage(config_manager)
+        self.settings_page = SettingsPage(config_manager, api_client.local)
+        self.setup_page = SetupPage(config_manager, api_client.local)
         self._stack = QStackedWidget()
         for page in (self.history_page, self.actions_page, self.settings_page, self.setup_page):
             self._stack.addWidget(page)

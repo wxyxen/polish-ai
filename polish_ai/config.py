@@ -53,6 +53,7 @@ CRITICAL RULES:
 4. Keep the output clean, natural, and directly ready to be inserted into the user's active document or chat."""
 
 CONFIG_VERSION = 4
+BUILT_IN = "built-in"  # Used as the address when Polish AI runs the model itself; see local_ai.py
 DEFAULT_MODEL = "openai/gpt-4o-mini"
 
 # Apps where Polish AI never sends keystrokes. In a terminal, Ctrl+C stops the
@@ -70,7 +71,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "api_key": "",
         "model": DEFAULT_MODEL,
         "temperature": 0.3,
-        "max_tokens": 4096
+        "max_tokens": 4096,
+        "local_model": "",  # A .gguf file
+        "local_keep_seconds": 120,  # How long it stays in memory after use; -1 is until you quit
+        "local_early_start": True
     },
     "shortcuts": {
         "polish": "ctrl+alt+p",
@@ -265,6 +269,9 @@ class ConfigManager:
     def has_connection(self) -> bool:
         """False until there is an AI key. An AI running on this PC needs none."""
         api = self.config.get("api", {})
+        if api.get("base_url") == BUILT_IN:
+            from polish_ai.local_ai import engine_path
+            return os.path.isfile(engine_path(self.config_dir)) and os.path.isfile(api.get("local_model", ""))
         return bool(api.get("api_key", "").strip()) or is_local(api.get("base_url", ""))
 
     def is_off_in(self, app: str) -> bool:

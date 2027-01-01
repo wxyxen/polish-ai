@@ -1,18 +1,23 @@
 """Provider, key and model. Used by Settings and by the first-run setup."""
+import os
+import time
 from typing import List, Optional
 
 from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtWidgets import QComboBox, QCompleter, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (
+    QCheckBox, QComboBox, QCompleter, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
 from polish_ai.api_client import DEFAULT_POPULAR_MODELS, APIClient
-from polish_ai.config import DEFAULT_MODEL
+from polish_ai.config import BUILT_IN, DEFAULT_MODEL, DEFAULT_SYSTEM_PROMPT
+from polish_ai.local_ai import ENGINE_MB, RECOMMENDED, LocalAI, find_models, model_label
 from polish_ai.ui.theme import set_tone, theme
 
 PROVIDERS = [  # Name, address, where to get a key
     ("OpenRouter (recommended)", "https://openrouter.ai/api/v1", "https://openrouter.ai/keys"),
+    ("On this PC (free and private)", BUILT_IN, ""),
     ("OpenAI", "https://api.openai.com/v1", "https://platform.openai.com/api-keys"),
     ("Groq", "https://api.groq.com/openai/v1", "https://console.groq.com/keys"),
-    ("Ollama (on this PC, no key)", "http://localhost:11434/v1", ""),
+    ("Ollama (separate app, no key)", "http://localhost:11434/v1", ""),
     ("Other", "", ""),
 ]
 
@@ -28,6 +33,36 @@ class FetchModelsWorker(QThread):
         self.sig_done.emit(self, *self._client.test_connection_and_fetch_models())
 
 
+KEEP = [("20 seconds", 20), ("2 minutes", 120), ("10 minutes", 600), ("Until I quit Polish AI", -1)]
+MODELS_LINK = "https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF"
+
+
+class TryLocalWorker(QThread):
+    """Gets the engine if needed, then really polishes a sentence."""
+    sig_step = pyqtSignal(object, str)
+    sig_done = pyqtSignal(object, bool, str, list)
+
+    def __init__(self, local_ai: LocalAI, model: str):
+        super().__init__()
+        self._ai, self._model = local_ai, model
+
+    def run(self):
+        try:
+            if not self._ai.installed:
+                self._ai.install(lambda percent: self.sig_step.emit(self, f"Downloading the engine: {percent}%"))
+        except Exception as e:
+            self.sig_done.emit(self, False, f"The engine could not be downloaded: {str(e)[:120]}", [])
+            return
+        self.sig_step.emit(self, "Starting the model. The first time can take a minute.")
+        sample = "this sentense have two mistake."
+        ok, answer = self._ai.polish(sample, self._model, DEFAULT_SYSTEM_PROMPT, 0.3, 200)
+        if ok:
+            started = time.monotonic()
+            ok, answer = self._ai.polish(sample, self._model, DEFAULT_SYSTEM_PROMPT, 0.3, 200)
+            took = time.monotonic() - started
+        self.sig_done.emit(self, ok, f"It works. A short sentence takes {took:.1f} seconds." if ok else answer, [])
+
+
 def field(text: str) -> QLabel:
     label = QLabel(text)
     label.setObjectName("fieldLabel")
@@ -38,12 +73,13 @@ class ConnectionForm(QWidget):
     sig_changed = pyqtSignal()
     sig_checked = pyqtSignal(bool)
 
-    def __init__(self, config_manager):
+    def __init__(self, config_manager, local_ai: Optional[LocalAI] = None):
         super().__init__()
         self._config = config_manager
+        self._local = local_ai or LocalAI(config_manager.config_dir)
         self._loading = False
-        self._workers: List[FetchModelsWorker] = []
-        self._latest: Optional[FetchModelsWorker] = None
+        self._workers: List[QThread] = []
+        self._latest: Optional[QThread] = None
         self._save_timer = QTimer(self, singleShot=True, interval=500, timeout=self.save)
 
         column = QVBoxLayout(self)
@@ -89,8 +125,10 @@ class ConnectionForm(QWidget):
         row.addWidget(self._show_key)
         column.addWidget(self._key_row)
         column.addSpacing(4)
-        column.addWidget(field("Model (type to search)"))
+        self._model_label = field("Model (type to search)")
+        column.addWidget(self._model_label)
         column.addWidget(self.model)
+        column.addWidget(self._local_fields())
         column.addSpacing(6)
         bottom = QHBoxLayout()
         bottom.setSpacing(12)
@@ -103,6 +141,74 @@ class ConnectionForm(QWidget):
         self.address.textEdited.connect(self._on_edited)
         self.key.textEdited.connect(self._on_edited)
         self.model.currentTextChanged.connect(self._on_edited)
+        self.local_model.activated.connect(self._on_edited)
+        self.keep.activated.connect(self._on_edited)
+        self.early.toggled.connect(self._on_edited)
+
+    def _local_fields(self) -> QWidget:
+        self._local_box = QWidget()
+        box = QVBoxLayout(self._local_box)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(6)
+        self.local_model = QComboBox()
+        self.local_model.setAccessibleName("Model")
+        self.local_model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        choose = QPushButton("Choose file")
+        choose.clicked.connect(self._choose_model)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.local_model, 1)
+        row.addWidget(choose)
+        self._local_hint = QLabel()
+        self._local_hint.setObjectName("hintLabel")
+        self._local_hint.setWordWrap(True)
+        self._local_hint.setOpenExternalLinks(True)
+        self.keep = QComboBox()
+        self.keep.setAccessibleName("Keep in memory after use")
+        for text, seconds in KEEP:
+            self.keep.addItem(text, seconds)
+        self.early = QCheckBox("Get ready when the pen appears, so the answer comes sooner")
+        box.addWidget(field("Model"))
+        box.addLayout(row)
+        box.addWidget(self._local_hint)
+        box.addSpacing(4)
+        box.addWidget(field("Keep in memory after use"))
+        box.addWidget(self.keep)
+        box.addWidget(self.early)
+        return self._local_box
+
+    def _load_local(self, api: dict):
+        chosen = api.get("local_model", "")
+        models = find_models(self._config.config_dir)
+        if chosen and chosen not in models:
+            models.insert(0, chosen)
+        self.local_model.clear()
+        for path in models:
+            self.local_model.addItem(model_label(path), path)
+        if not chosen:
+            chosen = next((m for m in models if RECOMMENDED in os.path.basename(m).lower()), "")
+        self.local_model.setCurrentIndex(max(0, self.local_model.findData(chosen)) if models else -1)
+        self.keep.setCurrentIndex(max(0, self.keep.findData(api.get("local_keep_seconds", 120))))
+        self.early.setChecked(api.get("local_early_start", True))
+
+    def _choose_model(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a model", "", "AI models (*.gguf)")
+        if path:
+            path = os.path.normpath(path)
+            if self.local_model.findData(path) < 0:
+                self.local_model.addItem(model_label(path), path)
+            self.local_model.setCurrentIndex(self.local_model.findData(path))
+            self._show_fields()
+            self._on_edited()
+
+    @property
+    def _is_built_in(self) -> bool:
+        return PROVIDERS[self.provider.currentIndex()][1] == BUILT_IN
+
+    def _check_text(self) -> str:
+        if not self._is_built_in:
+            return "Check connection"
+        return "Try it" if self._local.installed else f"Set up ({ENGINE_MB} MB download)"
 
     def load(self):
         self._loading = True
@@ -113,17 +219,30 @@ class ConnectionForm(QWidget):
         self.address.setText(url)
         self.key.setText(api.get("api_key", ""))
         self.model.setCurrentText(self._config.get_effective_model())
+        self._load_local(api)
         self._show_fields()
         self._loading = False
 
     def _show_fields(self):
         _, address, link = PROVIDERS[self.provider.currentIndex()]
-        local = "localhost" in address
+        built_in = self._is_built_in
+        local = built_in or "localhost" in address
         self._address_label.setVisible(not address)
         self.address.setVisible(not address)
         self._key_label.setVisible(not local)
         self._key_row.setVisible(not local)
         self._key_link.setVisible(bool(link))
+        self._model_label.setVisible(not built_in)
+        self.model.setVisible(not built_in)
+        self._local_box.setVisible(built_in)
+        has_model = self.local_model.count() > 0
+        self._local_hint.setText("Your text never leaves this PC. Smaller models are faster and need less memory."
+                                 if has_model else "No models found. Download a .gguf file, for example "
+                                 f'<a href="{MODELS_LINK}" style="color:{theme.colors.accent}">Gemma 4 E4B</a>, '
+                                 "then choose it here.")
+        if self._latest is None:
+            self.check.setText(self._check_text())
+            self.check.setEnabled(has_model or not built_in)
         self._key_link.setText(f'<a href="{link}" style="color:{theme.colors.accent}">Get a key</a>')
 
     def _on_provider(self, index: int):
@@ -136,14 +255,19 @@ class ConnectionForm(QWidget):
     def _on_edited(self, *_):
         if not self._loading:
             self._latest = None  # An answer about the old values no longer counts
-            self.check.setEnabled(True)
-            self.check.setText("Check connection")
+            self._show_fields()
             self.status.clear()
             self._save_timer.start()
 
     def save(self):
         self._save_timer.stop()
         api = self._config.config["api"]
+        if self._is_built_in:
+            # The online key and model stay as they were, for when you switch back
+            api.update(base_url=BUILT_IN, local_model=self.local_model.currentData() or "",
+                       local_keep_seconds=self.keep.currentData(), local_early_start=self.early.isChecked())
+            self.sig_changed.emit()
+            return
         api["base_url"] = self.address.text().strip() or PROVIDERS[0][1]
         api["api_key"] = self.key.text().strip()
         if not api["api_key"]:
@@ -174,18 +298,28 @@ class ConnectionForm(QWidget):
         self.check.setEnabled(False)
         self.check.setText("Checking")
         self.status.clear()
-        worker = FetchModelsWorker(self.address.text(), self.key.text())
+        if self._is_built_in:
+            self.save()  # The model shown may not have been picked by hand
+            worker = TryLocalWorker(self._local, self.local_model.currentData() or "")
+            worker.sig_step.connect(self._on_step)
+        else:
+            worker = FetchModelsWorker(self.address.text(), self.key.text())
         self._latest = worker
         self._workers.append(worker)
         worker.sig_done.connect(self._on_checked)
         worker.finished.connect(lambda: self._workers.remove(worker))
         worker.start()
 
+    def _on_step(self, worker, text: str):
+        if worker is self._latest:
+            self.status.setText(text)
+            set_tone(self.status, "muted")
+
     def _on_checked(self, worker, ok: bool, message: str, models: List[str]):
         if worker is not self._latest:
             return
-        self.check.setEnabled(True)
-        self.check.setText("Check connection")
+        self._latest = None
+        self._show_fields()
         if ok and models:
             self._loading = True
             chosen = self.model.currentText()

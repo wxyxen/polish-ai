@@ -5,8 +5,9 @@ from PyQt6.QtCore import QObject, QPoint, QRect, QTimer, pyqtSlot
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QCursor, QGuiApplication
 
-from polish_ai.config import ConfigManager, DEFAULT_GENERATION_PROMPT
+from polish_ai.config import BUILT_IN, ConfigManager, DEFAULT_GENERATION_PROMPT
 from polish_ai.api_client import APIClient
+from polish_ai.local_ai import LocalAI
 from polish_ai import winapi
 from polish_ai.text_manager import Target, TextManager
 from polish_ai.global_hotkey import HotkeyManager
@@ -47,6 +48,10 @@ class PolishAIApp(QObject):
             base_url=cfg.get("api", {}).get("base_url", "https://openrouter.ai/api/v1"),
             api_key=cfg.get("api", {}).get("api_key", "")
         )
+        self.local_ai = self.api_client.local = LocalAI(self.config_manager.config_dir)
+        self._idle_timer = QTimer(self, interval=5000)
+        self._idle_timer.timeout.connect(self._rest_local_ai)
+        self._idle_timer.start()
         self.text_manager = TextManager()
         self.hotkey_manager = HotkeyManager()
         self.mouse_hook = MouseHookManager()
@@ -137,6 +142,9 @@ class PolishAIApp(QObject):
         """Puts the current settings to work. Returns shortcuts that failed, in plain English."""
         cfg = self.config_manager.config
         self.api_client.update(cfg["api"]["base_url"], cfg["api"]["api_key"])
+        self.api_client.local_model = cfg["api"]["local_model"]
+        if not self._uses_local_ai:
+            self.local_ai.stop_if_idle(0)
         self.tray_icon.set_shortcuts(cfg["shortcuts"]["polish"], cfg["shortcuts"]["undo"])
         self.tray_icon.action_bubble.setChecked(cfg["ui"]["show_floating_bubble"])
         self.mouse_hook.set_enabled(cfg["ui"]["show_floating_bubble"] and not self.is_paused)
@@ -145,6 +153,23 @@ class PolishAIApp(QObject):
         if self._recording:  # Still choosing keys, so they must not fire yet
             self.hotkey_manager.unregister_all()
         return problems
+
+    # --- AI on this PC ---
+
+    @property
+    def _uses_local_ai(self) -> bool:
+        return self.config_manager.config["api"]["base_url"] == BUILT_IN
+
+    def _prepare_local_ai(self):
+        """Loads the model while you are still choosing, so the wait is shorter."""
+        api = self.config_manager.config["api"]
+        if self._uses_local_ai and api["local_early_start"] and self.config_manager.has_connection():
+            self.local_ai.prepare(api["local_model"])
+
+    def _rest_local_ai(self):
+        keep = self.config_manager.config["api"]["local_keep_seconds"]
+        if keep >= 0:
+            self.local_ai.stop_if_idle(keep)
 
     def _register_shortcuts(self) -> List[str]:
         if self.is_paused:
@@ -173,6 +198,7 @@ class PolishAIApp(QObject):
             self._forget_pen()
             self.popup.dismiss()
             self.command_bar.hide()
+            self.local_ai.stop_if_idle(0)
         else:
             self._pause_timer.stop()
         self.tray_icon.set_paused(time.strftime("%H:%M", time.localtime(time.time() + 3600)) if paused else "")
@@ -248,6 +274,7 @@ class PolishAIApp(QObject):
         mouse, area, app = waiting
         self.popup.set_actions(usable_actions(self.config_manager.config, app))
         self.popup.show_button(mouse, self.config_manager.config["ui"].get("bubble_auto_hide_seconds", 6), area)
+        self._prepare_local_ai()
 
     @pyqtSlot(int, int)
     def _on_dismiss_bubble(self, x: int, _y: int):
@@ -271,6 +298,8 @@ class PolishAIApp(QObject):
     def _cancel(self):
         self._request_id += 1  # The late answer no longer matches, so it is ignored
         self.is_polishing = False
+        if self._uses_local_ai:
+            self.local_ai.stop()  # Otherwise it would keep writing an answer nobody wants
         self.popup.show_message("Cancelled. Your text was not changed.", 2)
 
     # --- One path for every AI request ---
@@ -288,7 +317,7 @@ class PolishAIApp(QObject):
             return None
 
         if not self.config_manager.has_connection():
-            self.popup.show_message("Add your AI key to get started.", 10, button="settings")
+            self.popup.show_message("Finish setting up your AI to get started.", 10, button="settings")
             return None
         target.text = self.text_manager.read_selection(target.hwnd) or ""
         return target
@@ -320,6 +349,7 @@ class PolishAIApp(QObject):
         self.popup.dismiss()
         self._bar_target = target
         self.command_bar.open(QCursor.pos(), self._selected_area(), usable_actions(self.config_manager.config, target.app), target.text)
+        self._prepare_local_ai()
 
     def _on_bar_action(self, action_id: str):
         TextManager.activate(self._bar_target.hwnd)
@@ -337,7 +367,7 @@ class PolishAIApp(QObject):
         self.is_polishing = True
         self._request_id += 1
         self._request = request
-        self.popup.show_working(request.working)
+        self.popup.show_working("Starting the AI" if self._uses_local_ai and not self.local_ai.ready else request.working)
         model = self.config_manager.get_effective_model()
         api_cfg = self.config_manager.config.get("api", {})
         temperature = float(api_cfg.get("temperature", 0.3))
@@ -360,7 +390,7 @@ class PolishAIApp(QObject):
         target = self._request.target
 
         if not success:
-            key_problem = "API Key" in result
+            key_problem = "API Key" in result or "Settings" in result
             self.popup.show_message(result, 12, "error", button="settings" if key_problem else "retry")
             return
         if target.text and result == target.text:
@@ -473,4 +503,5 @@ class PolishAIApp(QObject):
         self.mouse_hook.stop()
         self.tray_icon.hide()
         self.history.close()
+        self.local_ai.stop()
         self.q_app.quit()

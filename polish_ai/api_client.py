@@ -2,6 +2,8 @@ import json
 import requests
 from typing import List, Dict, Tuple, Optional
 
+from polish_ai.config import BUILT_IN
+
 DEFAULT_POPULAR_MODELS = [
     # Top OpenRouter / OpenAI models
     "openai/gpt-4o-mini",
@@ -20,10 +22,19 @@ DEFAULT_POPULAR_MODELS = [
     "gpt-3.5-turbo"
 ]
 
+# Small models follow orders they find in the text, and drop list marks, unless it is clearly marked
+_MARKED_RULE = ("\n- The text is between <text> and </text>. Keep its list marks, line breaks and symbols."
+                " Do not return the <text> tags.")
+
+
 class APIClient:
     def __init__(self, base_url: str = "https://openrouter.ai/api/v1", api_key: str = ""):
         self.base_url = self._normalize_base_url(base_url)
         self.api_key = self._clean_api_key(api_key)
+        self.local = None  # A LocalAI, used when the address is BUILT_IN
+        self.local_model = ""
+        self.read_seconds = 60.0
+        self.mark_text = False  # Put <text> around the text
         self._session = requests.Session()  # Keeps the connection open, so later requests start faster
 
     def update(self, base_url: str, api_key: str):
@@ -42,7 +53,9 @@ class APIClient:
         url = url.strip()
         if not url:
             return "https://openrouter.ai/api/v1"
-            
+        if url == BUILT_IN:
+            return url
+
         # If user accidentally included endpoint paths
         for suffix in ["/chat/completions", "/models", "/completions"]:
             if url.endswith(suffix):
@@ -140,6 +153,11 @@ class APIClient:
         Calls the /chat/completions endpoint.
         Returns: (success: bool, polished_text_or_error: str)
         """
+        if self.base_url == BUILT_IN:
+            if self.local is None:
+                return False, "The AI on this PC is not available."
+            return self.local.polish(text, self.local_model, system_prompt, temperature, max_tokens)
+
         if not self.api_key and "localhost" not in self.base_url and "127.0.0.1" not in self.base_url:
             return False, "API Key is required. Please set your API Key in Settings."
 
@@ -149,18 +167,22 @@ class APIClient:
         endpoint = f"{self.base_url}/chat/completions"
         headers = self.get_headers()
 
+        content = text
+        if self.mark_text:
+            system_prompt += _MARKED_RULE
+            content = f"<text>\n{text}\n</text>"
         payload = {
             "model": model,
             "messages": [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": text}
+                {"role": "user", "content": content}
             ],
             "temperature": temperature,
             "max_tokens": max(max_tokens, min(len(text), 16000))  # Long texts need room for a long answer
         }
 
         try:
-            resp = self._session.post(endpoint, headers=headers, json=payload, timeout=(5.0, 60.0))
+            resp = self._session.post(endpoint, headers=headers, json=payload, timeout=(5.0, self.read_seconds))
             if resp.status_code == 401:
                 return False, "Authentication Failed (401): Invalid API Key."
             if resp.status_code == 429:
@@ -184,6 +206,8 @@ class APIClient:
                 return False, "The answer was cut off because the text is too long. Nothing was changed. Try a shorter piece."
 
             content = (choices[0].get("message") or {}).get("content") or ""
+            if self.mark_text and "<text>" not in text and "</text>" not in text:
+                content = content.replace("<text>", "").replace("</text>", "")
             cleaned = self._clean_answer(content, text)
             if not cleaned.strip():
                 return False, "The AI returned an empty answer. Nothing was changed."
@@ -193,7 +217,7 @@ class APIClient:
         except requests.exceptions.ConnectTimeout:
             return False, "Connection timed out reaching API endpoint."
         except requests.exceptions.ReadTimeout:
-            return False, "Request took longer than 60 seconds. Try again, or pick a faster model."
+            return False, "The AI took too long to answer. Try again, or pick a faster model."
         except requests.exceptions.ConnectionError:
             return False, "Network connection error. Check your internet connection."
         except Exception as e:

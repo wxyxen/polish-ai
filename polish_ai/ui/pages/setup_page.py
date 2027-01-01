@@ -10,7 +10,7 @@ class SetupPage(QWidget):
     sig_changed = pyqtSignal()
     sig_finished = pyqtSignal()
 
-    def __init__(self, config_manager):
+    def __init__(self, config_manager, local_ai=None):
         super().__init__()
         self._config = config_manager
         content = QWidget()
@@ -20,10 +20,10 @@ class SetupPage(QWidget):
         column.setSpacing(10)
         title = QLabel("Set up Polish AI")
         title.setObjectName("titleLabel")
-        intro = QLabel("Polish AI sends the text you choose to an AI service, using your own key. "
-                       "The key is stored encrypted on this PC.")
+        intro = QLabel("Polish AI sends the text you choose to an AI service, using your own key, "
+                       "or to an AI model that runs on this PC. The key is stored encrypted.")
         intro.setWordWrap(True)
-        self.form = ConnectionForm(config_manager)
+        self.form = ConnectionForm(config_manager, local_ai)
         self.form.sig_changed.connect(self._on_changed)
         self.form.sig_checked.connect(self._on_checked)
         self._how = QLabel()

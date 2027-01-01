@@ -33,6 +33,15 @@ You need Windows 10 or 11 and Python 3.10 or newer.
 - **Actions:** edit, add, reorder or hide actions, and give them shortcuts.
 - **Settings:** shortcuts, AI connection, and apps where Polish AI is off or starts with another action.
 
+## AI on this PC
+
+Free, private, and no other AI app needed. In Settings > AI connection, choose **On this PC**.
+
+1. Pick a model. Models from LM Studio are found by themselves; or download a `.gguf` file, such as [Gemma 4 E4B](https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF) (4.2 GB), and choose it.
+2. Click **Set up**. This downloads the engine ([llama.cpp](https://github.com/ggml-org/llama.cpp), 31 MB) and tries the model. The first time can take a minute.
+
+The model loads when the pen appears and leaves memory 2 minutes after use. Both can be changed.
+
 ## Good to know
 
 - Text is pasted only if the same text is still selected in the same window. Otherwise you can copy the result.
@@ -43,7 +52,7 @@ You need Windows 10 or 11 and Python 3.10 or newer.
 
 ## Privacy
 
-- The text you choose goes straight to the AI service you picked. There is no server in between.
+- The text you choose goes straight to the AI service you picked. There is no server in between. With **On this PC**, it never leaves your PC.
 - Everything is stored in `%APPDATA%\PolishAI`. The AI key is encrypted for your Windows account. **History is not encrypted.**
 
 ## For developers
@@ -54,12 +63,14 @@ You need Windows 10 or 11 and Python 3.10 or newer.
 | `polish_ai/text_manager.py`, `winapi.py` | Reading, replacing and undoing text safely |
 | `polish_ai/actions.py`, `config.py`, `history.py` | Actions, settings, history |
 | `polish_ai/api_client.py`, `worker.py` | AI requests |
+| `polish_ai/local_ai.py` | AI on this PC: engine download, start and stop |
 | `polish_ai/global_hotkey.py`, `mouse_hook.py`, `text_field.py` | Shortcuts and highlight detection |
 | `polish_ai/ui/` | Popup, command bar, window and design |
 
 ```powershell
-.venv\Scripts\python -m unittest tests.test_core tests.test_editor tests.test_popups tests.test_cursor tests.test_text_field   # Quick, nothing on screen
+.venv\Scripts\python -m unittest tests.test_core tests.test_editor tests.test_popups tests.test_cursor tests.test_text_field tests.test_local   # Quick, nothing on screen
 .venv\Scripts\python -m tests.live_check                             # Real keys and mouse for about 45 s; don't touch the PC
+.venv\Scripts\python -m tests.local_check model.gguf                # Real engine and model, nothing on screen
 .venv\Scripts\python -m tests.gallery some-folder light              # Pictures of every screen
 ```
 

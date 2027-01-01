@@ -44,9 +44,10 @@ class SettingsPage(QWidget):
     sig_changed = pyqtSignal()
     sig_recording = pyqtSignal(bool)
 
-    def __init__(self, config_manager):
+    def __init__(self, config_manager, local_ai=None):
         super().__init__()
         self._config = config_manager
+        self._local_ai = local_ai
         self._loading = False
         self._save_timer = QTimer(self, singleShot=True, interval=300, timeout=self.save)
 
@@ -125,7 +126,7 @@ class SettingsPage(QWidget):
 
     def _connection(self) -> QGroupBox:
         box, layout = self._group("AI connection")
-        self.connection = ConnectionForm(self._config)
+        self.connection = ConnectionForm(self._config, self._local_ai)
         self.connection.sig_changed.connect(self.sig_changed)
         self.creativity = DecimalSpin(minimum=0.0, maximum=1.0, singleStep=0.1, decimals=1)
         self.creativity.setFixedWidth(84)
