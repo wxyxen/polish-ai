@@ -2,18 +2,17 @@
 
 Improve text anywhere in Windows. Highlight it, click the pen, and it is replaced with a better version.
 
+![Highlight text, click the pen, and it is replaced](docs/polish.png)
+
 ## Start
 
-You need Windows 10 or 11 and Python 3.10 or newer.
+You need Windows 10 or 11 (64-bit).
 
-1. Once only, in this folder:
-   ```powershell
-   python -m venv .venv
-   .venv\Scripts\python -m pip install -r requirements.txt
-   ```
-2. Double-click `run.bat`. The app sits by the clock. The first time, it helps you connect an AI service.
+1. Download **PolishAI-Setup** from [Releases](https://github.com/wxyxen/polish-ai/releases/latest) and run it. No administrator password is needed.
+2. Windows may say "Windows protected your PC", because the installer is not signed with a paid certificate. If you downloaded it from the page above, choose **More info > Run anyway**.
+3. Choose an AI: an online service with your own key, or [one that runs on your PC](#ai-on-this-pc).
 
-`run_debug.bat` does the same but shows error messages in a window.
+The app then sits by the clock.
 
 ## Use
 
@@ -28,6 +27,8 @@ You need Windows 10 or 11 and Python 3.10 or newer.
 | Click the icon by the clock | Open the window |
 | Right-click the icon | Pause for 1 hour, copy the last original text, quit |
 
+![The command bar](docs/command-bar.png)
+
 **The window**
 - **History:** the last 30 days. Search, compare, copy, delete, or turn saving off.
 - **Actions:** edit, add, reorder or hide actions, and give them shortcuts.
@@ -37,10 +38,12 @@ You need Windows 10 or 11 and Python 3.10 or newer.
 
 Free, private, and no other AI app needed. In Settings > AI connection, choose **On this PC**.
 
-1. Pick a model. Models from LM Studio are found by themselves; or download a `.gguf` file, such as [Gemma 4 E4B](https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF) (4.2 GB), and choose it.
-2. Click **Set up**. This downloads the engine ([llama.cpp](https://github.com/ggml-org/llama.cpp), 31 MB) and tries the model. The first time can take a minute.
+1. Click **Download Gemma 4 E4B** (4.2 GB). You can stop and continue later. Models from LM Studio are found by themselves, and you can choose any other `.gguf` file.
+2. If you picked a model yourself, click **Set up**. After a download this happens by itself. It downloads the engine ([llama.cpp](https://github.com/ggml-org/llama.cpp), 31 MB) and tries the model. The first time can take a minute.
 
 The model loads when the pen appears and leaves memory 2 minutes after use. Both can be changed.
+
+<img src="docs/on-this-pc.png" alt="The settings for AI on this PC" width="620">
 
 ## Good to know
 
@@ -56,6 +59,15 @@ The model loads when the pen appears and leaves memory 2 minutes after use. Both
 - Everything is stored in `%APPDATA%\PolishAI`. The AI key is encrypted for your Windows account. **History is not encrypted.**
 
 ## For developers
+
+Run it from the source with Python 3.10 or newer:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+```
+
+Then double-click `run.bat`, or `run_debug.bat` to see error messages. `installer/build.py` makes the installer.
 
 | Path | Purpose |
 | :--- | :--- |

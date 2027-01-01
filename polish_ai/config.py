@@ -310,6 +310,8 @@ class ConfigManager:
                     if not os.path.exists(pyw_exe):
                         pyw_exe = sys.executable
                     cmd = f'"{pyw_exe}" "{script_path}"'
+                    if getattr(sys, "frozen", False):  # The installed version is one program
+                        cmd = f'"{sys.executable}"'
                     winreg.SetValueEx(reg_key, app_name, 0, winreg.REG_SZ, cmd)
                 else:
                     try:
