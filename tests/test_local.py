@@ -1,6 +1,9 @@
 """The AI on this PC, without a real engine or model."""
+import hashlib
+import http.server
 import os
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -29,6 +32,97 @@ class FakeProcess:
 
     def wait(self, _=None):
         return self.code
+
+
+DATA = bytes(range(256)) * 20000
+
+
+class FlakyServer(http.server.BaseHTTPRequestHandler):
+    """Sends at most 2 MB, then drops the connection."""
+    starts = []
+
+    def do_GET(self):
+        start = int((self.headers.get("Range") or "bytes=0-")[6:-1])
+        self.starts.append(start)
+        self.send_response(206 if start else 200)
+        self.send_header("Content-Length", str(len(DATA) - start))
+        self.end_headers()
+        self.wfile.write(DATA[start:start + 2_000_000])
+
+    def log_message(self, *_):
+        pass
+
+
+class DownloadTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ai = LocalAI(tmp.name)
+        FlakyServer.starts = []
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FlakyServer)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.values = mock.patch.multiple(
+            local_ai, MODEL_URL=f"http://127.0.0.1:{server.server_port}/", MODEL_BYTES=len(DATA),
+            MODEL_SHA256=hashlib.sha256(DATA).hexdigest())
+        self.values.start()
+        self.addCleanup(self.values.stop)
+        wait = mock.patch.object(self.ai._cancel_download, "wait", return_value=False)
+        wait.start()
+        self.addCleanup(wait.stop)
+
+    def test_continues_after_lost_connections(self):
+        path = self.ai.download_model()
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), DATA)
+        self.assertGreater(len(FlakyServer.starts), 2)
+        self.assertEqual(FlakyServer.starts, sorted(set(FlakyServer.starts)))  # Nothing twice
+        self.assertEqual(self.ai.downloaded_bytes(), 0)
+        self.assertFalse(self.ai.downloading)
+
+    def test_stop_keeps_what_is_there(self):
+        def stop(text):
+            self.ai.cancel_download()
+        with self.assertRaises(local_ai.Stopped):
+            self.ai.download_model(stop)
+        kept = self.ai.downloaded_bytes()
+        self.assertGreater(kept, 0)
+        self.assertTrue(os.path.isfile(self.ai.download_model()))
+        self.assertIn(kept, FlakyServer.starts)
+
+    def test_damaged_file_is_deleted(self):
+        with mock.patch.object(local_ai, "MODEL_SHA256", "0"), self.assertRaisesRegex(RuntimeError, "damaged"):
+            self.ai.download_model()
+        self.assertEqual(os.listdir(os.path.dirname(self.ai.model_path)), [])
+
+    def test_full_disk_is_explained_before_downloading(self):
+        with mock.patch.object(local_ai.shutil, "disk_usage", return_value=mock.Mock(free=10)), \
+                self.assertRaisesRegex(RuntimeError, "Not enough disk space"):
+            self.ai.download_model()
+        self.assertEqual(FlakyServer.starts, [])
+
+    def test_gives_up_without_internet(self):
+        with mock.patch.object(local_ai, "MODEL_URL", "http://127.0.0.1:1/"), \
+                self.assertRaisesRegex(RuntimeError, "internet"):
+            self.ai.download_model()
+
+    def test_button_downloads_then_tries_it(self):
+        m = ConfigManager(self.ai.folder)
+        m.config["api"]["base_url"] = BUILT_IN
+        with mock.patch("polish_ai.ui.connection_form.find_models", return_value=[]), \
+                mock.patch.object(ConnectionForm, "check_connection") as tried:
+            form = ConnectionForm(m, self.ai)
+            form.load()
+            self.assertFalse(form._get_row.isHidden() or form.check.isEnabled())
+            form._on_get_model()
+            end = time.monotonic() + 10
+            while not tried.called and time.monotonic() < end:
+                app.processEvents()
+                time.sleep(0.01)
+            tried.assert_called_once()
+            self.assertEqual(form.local_model.currentData(), self.ai.model_path)
+            self.assertTrue(form._get_row.isHidden())
 
 
 class LocalTests(unittest.TestCase):

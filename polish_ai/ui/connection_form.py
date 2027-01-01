@@ -1,5 +1,6 @@
 """Provider, key and model. Used by Settings and by the first-run setup."""
 import os
+import threading
 import time
 from typing import List, Optional
 
@@ -9,7 +10,8 @@ from PyQt6.QtWidgets import (
 
 from polish_ai.api_client import DEFAULT_POPULAR_MODELS, APIClient
 from polish_ai.config import BUILT_IN, DEFAULT_MODEL, DEFAULT_SYSTEM_PROMPT
-from polish_ai.local_ai import ENGINE_MB, RECOMMENDED, LocalAI, find_models, model_label
+from polish_ai.local_ai import (
+    ENGINE_MB, MODEL_BYTES, MODEL_NAME, RECOMMENDED, LocalAI, Stopped, find_models, model_label)
 from polish_ai.ui.theme import set_tone, theme
 
 PROVIDERS = [  # Name, address, where to get a key
@@ -34,7 +36,6 @@ class FetchModelsWorker(QThread):
 
 
 KEEP = [("20 seconds", 20), ("2 minutes", 120), ("10 minutes", 600), ("Until I quit Polish AI", -1)]
-MODELS_LINK = "https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF"
 
 
 class TryLocalWorker(QThread):
@@ -72,6 +73,8 @@ def field(text: str) -> QLabel:
 class ConnectionForm(QWidget):
     sig_changed = pyqtSignal()
     sig_checked = pyqtSignal(bool)
+    _sig_download = pyqtSignal(str)           # Progress, from the download's own thread
+    _sig_downloaded = pyqtSignal(str, str)    # The model's path, or what went wrong
 
     def __init__(self, config_manager, local_ai: Optional[LocalAI] = None):
         super().__init__()
@@ -162,7 +165,18 @@ class ConnectionForm(QWidget):
         self._local_hint = QLabel()
         self._local_hint.setObjectName("hintLabel")
         self._local_hint.setWordWrap(True)
-        self._local_hint.setOpenExternalLinks(True)
+        self.get_model = QPushButton()
+        self.get_model.clicked.connect(self._on_get_model)
+        self._get_status = QLabel()
+        self._get_status.setWordWrap(True)
+        self._sig_download.connect(self._on_download_step)
+        self._sig_downloaded.connect(self._on_downloaded)
+        self._get_row = QWidget()
+        get = QHBoxLayout(self._get_row)
+        get.setContentsMargins(0, 0, 0, 0)
+        get.setSpacing(12)
+        get.addWidget(self.get_model)
+        get.addWidget(self._get_status, 1)
         self.keep = QComboBox()
         self.keep.setAccessibleName("Keep in memory after use")
         for text, seconds in KEEP:
@@ -171,6 +185,7 @@ class ConnectionForm(QWidget):
         box.addWidget(field("Model"))
         box.addLayout(row)
         box.addWidget(self._local_hint)
+        box.addWidget(self._get_row)
         box.addSpacing(4)
         box.addWidget(field("Keep in memory after use"))
         box.addWidget(self.keep)
@@ -190,6 +205,54 @@ class ConnectionForm(QWidget):
         self.local_model.setCurrentIndex(max(0, self.local_model.findData(chosen)) if models else -1)
         self.keep.setCurrentIndex(max(0, self.keep.findData(api.get("local_keep_seconds", 120))))
         self.early.setChecked(api.get("local_early_start", True))
+
+    def _show_download(self):
+        """Only offered while the suggested model isn't here yet."""
+        names = [os.path.basename(self.local_model.itemData(i) or "").lower() for i in range(self.local_model.count())]
+        self._get_row.setVisible(self._local.downloading or not any(RECOMMENDED in name for name in names))
+        if self._local.downloading:
+            self.get_model.setText("Stop download")
+        elif self._local.downloaded_bytes():
+            self.get_model.setText(f"Continue download ({self._local.downloaded_bytes() * 100 // MODEL_BYTES}% done)")
+        else:
+            self.get_model.setText(f"Download {MODEL_NAME} ({MODEL_BYTES / 1e9:.1f} GB)")
+
+    def _on_get_model(self):
+        if self._local.downloading:
+            self._local.cancel_download()
+            self._get_status.setText("Stopping")
+            return
+        self._on_download_step("Starting the download")
+        threading.Thread(target=self._download, daemon=True).start()
+        self.get_model.setText("Stop download")
+
+    def _download(self):
+        path = problem = ""
+        try:
+            path = self._local.download_model(self._sig_download.emit)
+        except Stopped:
+            problem = "Stopped. You can continue later."
+        except (OSError, RuntimeError) as e:
+            problem = str(e)
+        try:
+            self._sig_downloaded.emit(path, problem)
+        except RuntimeError:
+            pass  # Polish AI is closing
+
+    def _on_download_step(self, text: str):
+        self._get_status.setText(text)
+        set_tone(self._get_status, "muted")
+
+    def _on_downloaded(self, path: str, problem: str):
+        self._get_status.setText(problem)
+        set_tone(self._get_status, "muted" if problem.startswith("Stopped") else "error")
+        if path:
+            if self.local_model.findData(path) < 0:
+                self.local_model.addItem(model_label(path), path)
+            self.local_model.setCurrentIndex(self.local_model.findData(path))
+        self._show_fields()
+        if path and self._is_built_in and self._latest is None:
+            self.check_connection()  # Straight on to the engine and a first try
 
     def _choose_model(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose a model", "", "AI models (*.gguf)")
@@ -237,9 +300,9 @@ class ConnectionForm(QWidget):
         self._local_box.setVisible(built_in)
         has_model = self.local_model.count() > 0
         self._local_hint.setText("Your text never leaves this PC. Smaller models are faster and need less memory."
-                                 if has_model else "No models found. Download a .gguf file, for example "
-                                 f'<a href="{MODELS_LINK}" style="color:{theme.colors.accent}">Gemma 4 E4B</a>, '
-                                 "then choose it here.")
+                                 if has_model else f"No models found. {MODEL_NAME} is a good start, "
+                                 "or choose a .gguf file you already have.")
+        self._show_download()
         if self._latest is None:
             self.check.setText(self._check_text())
             self.check.setEnabled(has_model or not built_in)

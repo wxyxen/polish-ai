@@ -80,7 +80,7 @@ class APIClient:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         if "openrouter.ai" in self.base_url:
-            headers["HTTP-Referer"] = "https://github.com/cantmzl/polish-ai"
+            headers["HTTP-Referer"] = "https://github.com/wxyxen/polish-ai"
             headers["X-Title"] = "Polish AI Desktop"
         return headers
 

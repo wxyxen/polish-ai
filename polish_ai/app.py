@@ -503,5 +503,6 @@ class PolishAIApp(QObject):
         self.mouse_hook.stop()
         self.tray_icon.hide()
         self.history.close()
+        self.local_ai.cancel_download()  # What is there is kept, to continue later
         self.local_ai.stop()
         self.q_app.quit()

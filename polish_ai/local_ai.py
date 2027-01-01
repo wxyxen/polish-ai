@@ -27,6 +27,16 @@ ENGINE_URL = ("https://github.com/ggml-org/llama.cpp/releases/download/"
 ENGINE_SHA256 = "7cdfd16bd222b31295d97ef27154d55a0604b097fa6231e773dd00152900b95a"
 ENGINE_MB = 31
 
+# The model offered as a download. The address names one exact version, so the check below always fits.
+MODEL_NAME = "Gemma 4 E4B"
+MODEL_FILE = "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf"
+MODEL_URL = ("https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF/resolve/"
+             f"8c5a9e4fd5482e2be20fe0bf013b4c262a8f4265/{MODEL_FILE}")
+MODEL_SHA256 = "df0fd4ee07072c607c29a0a1cb4f98918426cca12f45a2776bdd6ee6d09a4de3"
+MODEL_BYTES = 4215695776
+SPARE_BYTES = 1_000_000_000  # Never fill the disk completely
+TRIES = 6  # In a row without getting anything new
+
 CONTEXT = 16384  # How much text fits, question and answer together
 START_SECONDS = 180  # The first start on a PC prepares the graphics card, which is slow
 RECOMMENDED = "gemma-4-e4b"  # Best of the small ones we compared, above all in Turkish
@@ -34,7 +44,7 @@ NOT_MODELS = ("mmproj", "mtp-", "imatrix", "ggml-vocab")  # Helper files that en
 
 
 class Stopped(Exception):
-    """We stopped the engine ourselves."""
+    """We stopped it ourselves."""
 
 
 def engine_path(folder: str) -> str:
@@ -79,6 +89,8 @@ class LocalAI:
         self._port = 0
         self._password = ""
         self._job = None
+        self._download_lock = threading.Lock()
+        self._cancel_download = threading.Event()
 
     # --- Engine files ---
 
@@ -120,6 +132,89 @@ class LocalAI:
                 shutil.rmtree(new, ignore_errors=True)
                 if os.path.exists(archive):
                     os.remove(archive)
+
+    # --- Model download ---
+
+    @property
+    def model_path(self) -> str:
+        return os.path.join(self.folder, "models", MODEL_FILE)
+
+    @property
+    def downloading(self) -> bool:
+        return self._download_lock.locked()
+
+    def downloaded_bytes(self) -> int:
+        """What is left of a download that was stopped, so it can continue."""
+        try:
+            return os.path.getsize(self.model_path + ".part")
+        except OSError:
+            return 0
+
+    def cancel_download(self):
+        self._cancel_download.set()
+
+    def download_model(self, progress: Callable[[str], None] = lambda text: None) -> str:
+        """Returns the model's path. Continues where it stopped, also after a lost connection."""
+        if not self._download_lock.acquire(blocking=False):
+            raise RuntimeError("The model is already being downloaded.")
+        try:
+            self._cancel_download.clear()
+            if not os.path.isfile(self.model_path):
+                self._fetch_model(progress)
+            return self.model_path
+        finally:
+            self._download_lock.release()
+
+    def _fetch_model(self, progress):
+        part = self.model_path + ".part"
+        os.makedirs(os.path.dirname(part), exist_ok=True)
+        need = MODEL_BYTES - self.downloaded_bytes() + SPARE_BYTES
+        free = shutil.disk_usage(os.path.dirname(part)).free
+        if free < need:
+            raise RuntimeError(f"Not enough disk space: {need / 1e9:.1f} GB is needed and {free / 1e9:.1f} GB is free.")
+        failures = 0
+        while self.downloaded_bytes() < MODEL_BYTES:
+            before = self.downloaded_bytes()
+            try:
+                self._fetch_rest(part, before, progress)
+            except requests.RequestException as e:
+                status = e.response.status_code if e.response is not None else 0
+                failures = 1 if self.downloaded_bytes() > before else failures + 1
+                if failures >= TRIES or 400 <= status < 500 and status != 429:
+                    raise RuntimeError("The download stopped. Check your internet connection, then continue.") from e
+                progress("Connection lost. Trying again.")
+                if self._cancel_download.wait(2 ** failures):
+                    raise Stopped() from e
+        progress("Checking the file.")
+        digest = hashlib.sha256()
+        with open(part, "rb") as f:
+            while chunk := f.read(1 << 22):
+                digest.update(chunk)
+                if self._cancel_download.is_set():
+                    raise Stopped()
+        if digest.hexdigest() != MODEL_SHA256:
+            os.remove(part)
+            raise RuntimeError("The downloaded file was damaged, so it was deleted. Please try again.")
+        os.replace(part, self.model_path)
+
+    def _fetch_rest(self, part: str, start: int, progress):
+        headers = {"Range": f"bytes={start}-"} if start else {}
+        with requests.get(MODEL_URL, headers=headers, stream=True, timeout=(10, 30)) as answer:
+            answer.raise_for_status()
+            if answer.status_code != 206:
+                start = 0  # It sends the whole file again
+            shown = -1
+            with open(part, "ab" if start else "wb") as f:
+                for chunk in answer.iter_content(1 << 20):
+                    if self._cancel_download.is_set():
+                        raise Stopped()
+                    f.write(chunk)
+                    start += len(chunk)
+                    if start * 100 // MODEL_BYTES != shown:
+                        shown = start * 100 // MODEL_BYTES
+                        progress(f"Downloading: {shown}% ({start / 1e9:.1f} of {MODEL_BYTES / 1e9:.1f} GB)")
+        if start < MODEL_BYTES:
+            raise requests.ConnectionError("The connection closed early")
 
     # --- Starting and stopping ---
 
